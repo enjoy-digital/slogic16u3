@@ -88,7 +88,7 @@ def main():
         "gateware/csr.csv"                      : os.path.join(args.build_dir, "csr.csv"),
         "tools/linux-x86_64/slogic16u3_util"        : os.path.join(ROOT, "software", "user", "build", "slogic16u3_util"),
         "tools/linux-x86_64/slogic16u3_record"      : os.path.join(ROOT, "software", "user", "build", "slogic16u3_record"),
-        "udev/99-slogic16u3.rules"              : os.path.join(ROOT, "software", "udev", "99-slogic16u3.rules"),
+        "udev/70-slogic16u3.rules"              : os.path.join(ROOT, "software", "udev", "70-slogic16u3.rules"),
         "INSTALL.md"                            : os.path.join(ROOT, "doc", "INSTALL.md"),
         "LICENSE"                               : os.path.join(ROOT, "LICENSE"),
     }

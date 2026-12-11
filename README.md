@@ -84,7 +84,7 @@ Add `-d sim` (tools) or `conn=sim` (sigrok) to run on the simulated device. Deta
 - LiteX, Migen, LiteX-Boards, LiteICLink, USB3-PIPE (`litex_setup.py --init --install`, upstream master: the
   SLogic16U3 platform, GW5AT-15 GTR12 and USB3 support are merged).
 - Host: libusb-1.0 (C tools), autotools/glib/libzip (libsigrok), Qt5/Boost (PulseView), Python 3 + pytest (tests).
-- USB access: `sudo cp software/udev/99-slogic16u3.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules`.
+- USB access: `sudo cp software/udev/70-slogic16u3.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules`.
 
 ### Build, Test, Install
 

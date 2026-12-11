@@ -60,7 +60,11 @@ slogic_outputs_off(dev);                                  /* All tristate. */
 - DFU loader client (Sipeed `359f:30f1`, MODE button): dump/update without our gateware.
 
 Build and test: `make -C software/user && make -C software/user check` (needs libusb-1.0). USB access:
-`sudo cp software/udev/99-slogic16u3.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules`.
+`sudo cp software/udev/70-slogic16u3.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules`.
+The rules also give access to `/dev/cpu_dma_latency`: libslogic16u3 holds a CPU latency request while
+capturing (Linux), as an idle host can leave the Bulk IN endpoint without service for ~1ms (USB 3.2 default
+latency tolerance; device FIFO overflows around 40MB/s on Intel 100 Series xHCIs). Best effort: skipped
+without access, `SLOGIC_NO_CPU_LATENCY=1` disables it.
 
 ## Tools
 

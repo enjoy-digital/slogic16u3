@@ -21,7 +21,7 @@ opening the case, and gets you back to the stock firmware whenever you want.
 ```sh
 tar xf slogic16u3-<version>.tar.gz && cd slogic16u3-<version>
 sha256sum -c SHA256SUMS
-sudo cp udev/99-slogic16u3.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules
+sudo cp udev/70-slogic16u3.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules
 export PATH=$PWD/tools/linux-x86_64:$PATH
 ```
 

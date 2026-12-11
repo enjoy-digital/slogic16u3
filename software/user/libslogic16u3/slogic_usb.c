@@ -17,6 +17,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __linux__
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include <libusb.h>
 
@@ -63,6 +67,7 @@ struct slogic_usb {
     int                    head;    /* Next transfer to return. */
     int                    pending; /* Transfer returned by the last read (resubmitted next). */
     int                    ended;
+    int                    qos_fd;  /* CPU latency request held while streaming (-1: none). */
 };
 
 /* Bus */
@@ -133,6 +138,31 @@ static int slogic_usb_submit(struct slogic_usb *u, int i)
     return libusb_submit_transfer(x->transfer) ? SLOGIC_ERR_IO : SLOGIC_OK;
 }
 
+/* CPU latency request (Linux PM QoS) held while streaming: on an idle host the CPU package goes to deep
+ * idle states and some xHCIs (Intel 100 Series) then leave the Bulk IN endpoint without service for up
+ * to ~1ms (USB 3.2 8.5.6.5: default Best Effort Latency Tolerance), more than the gateware buffers hold
+ * at some rates (device FIFO overflow). Best effort: /dev/cpu_dma_latency is root only without the udev
+ * rule (software/udev). SLOGIC_NO_CPU_LATENCY=1 in the environment disables the request. */
+static void slogic_usb_qos(struct slogic_usb *u, int enable)
+{
+#ifdef __linux__
+    if (enable && u->qos_fd < 0 && !getenv("SLOGIC_NO_CPU_LATENCY")) {
+        int32_t us = 20;
+        u->qos_fd = open("/dev/cpu_dma_latency", O_WRONLY | O_CLOEXEC);
+        if (u->qos_fd >= 0 && write(u->qos_fd, &us, sizeof(us)) != sizeof(us)) {
+            close(u->qos_fd);
+            u->qos_fd = -1;
+        }
+    } else if (!enable && u->qos_fd >= 0) {
+        close(u->qos_fd); /* Request dropped. */
+        u->qos_fd = -1;
+    }
+#else
+    (void)u;
+    (void)enable;
+#endif
+}
+
 static int slogic_usb_stream_stop(void *ctx)
 {
     struct slogic_usb *u = ctx;
@@ -154,6 +184,7 @@ static int slogic_usb_stream_stop(void *ctx)
         libusb_handle_events_timeout_completed(u->ctx, &tv, NULL);
     }
     u->streaming = 0;
+    slogic_usb_qos(u, 0);
     return SLOGIC_OK;
 }
 
@@ -180,6 +211,7 @@ static int slogic_usb_stream_start(void *ctx)
     u->pending   = -1;
     u->ended     = 0;
     u->streaming = 1;
+    slogic_usb_qos(u, 1);
     return SLOGIC_OK;
 }
 
@@ -292,6 +324,7 @@ int slogic_usb_open(const char *args, struct slogic_dev *dev)
     u = calloc(1, sizeof(*u));
     if (!u)
         return SLOGIC_ERR_NOMEM;
+    u->qos_fd = -1;
     if (libusb_init(&u->ctx)) {
         free(u);
         return SLOGIC_ERR_IO;
