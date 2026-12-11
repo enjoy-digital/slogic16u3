@@ -91,7 +91,7 @@ class Capture(LiteXModule):
         self.count    = Signal(cbits) # o: Captured samples.
         self.triggered     = Signal()      # o: Trigger matched (with trigger_enable).
         self.trigger_count = Signal(cbits) # o: Trigger sample index (valid with triggered).
-        self.gen           = Signal()      # o: Toggled on each start.
+        self.gen           = Signal()      # o: Toggled on each start (with triggered cleared).
         self.armed         = Signal()      # o: Waiting for the trigger.
         self.trigger_pulse = Signal()      # o: Trigger matched (pulse, registered: trigger cycle + 1).
 
@@ -237,11 +237,14 @@ class Capture(LiteXModule):
             hit_pos.eq(0),
             [If(trigger.match[j], hit_pos.eq(j)) for j in reversed(range(ratio))],
         ]
-        # trigger_count/triggered updated on the same edge (consistent snapshot for the CDC).
+        # trigger_count/triggered/gen updated on the same edge (consistent snapshot for the CDC: the
+        # status of the previous capture is never seen with the generation of the new one).
+        gen = Signal()
         self.comb += self.armed.eq(armed)
         self.sync += [
             self.trigger_count.eq(t_count + t_pos),
             self.triggered.eq(t_stage),
+            self.gen.eq(gen),
         ]
 
         # Limit ------------------------------------------------------------------------------------
@@ -345,7 +348,7 @@ class Capture(LiteXModule):
                 NextValue(level, 0),
                 NextValue(armed,   self.trigger_enable),
                 NextValue(t_stage, 0),
-                NextValue(self.gen, ~self.gen),
+                NextValue(gen, ~gen),
                 NextState("RUN")
             )
         )
