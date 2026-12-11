@@ -123,7 +123,12 @@ algorithms meet the timings (doc/GATEWARE.md, Resources/Timings).
        acknowledged, link in U0.
      - None in 16000 captures with a single host transfer queued (no second request, no NRDY).
      - libslogic16u3: the transfers still queued are cancelled when the stream ends (16000 captures OK).
-     - Left: what differs below the Header Packets (timings, Link Commands order) when the host stalls.
+     - Below the Header Packets (trace of the framing words of both directions at the PIPE, 16ns
+       resolution): same order and timings as a capture that ends well (ACK TP received, LGOOD_n and LCRD_x
+       sent 0.35us later, NRDY 50ns after them, its LGOOD_n and LCRD_x received 0.85us later). Holding the
+       next packet until the LGOOD_n of every Header Packet received is queued (an ITP right before the ACK
+       TP) does not change it. Nothing found on the device side: seen as a host controller behavior, not
+       tested on another host.
 
 ## Flash Layout / Update
 
