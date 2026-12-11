@@ -45,7 +45,7 @@ accuracy). `slogic16u3_util clock` measures the sample clock against the host cl
 | Pattern Generator            | [generator.py](../gateware/generator.py)   | Capture source 2: UART, SPI, PWM, 100MHz clock, Gray counter at 800MS/s, restarts with each capture. |
 | Analyzer                     | [analyzer.py](../gateware/analyzer.py)     | Capture + CDC (64-bit: 400MB/s needs > 32 bits per sys cycle) + FIFO (also the pre-trigger buffer), info/control/status CSRs, sample clock counter. |
 | USB3 Device                  | [usb3.py](../gateware/usb3.py)             | USB3-PIPE Device Core: EP0 Wishbone bridge, Bulk IN (64-bit).         |
-| Flash                        | [flash.py](../gateware/flash.py)           | SPI master, runtime pads mapping, 512-byte TX/RX buffers.             |
+| Flash                        | [flash.py](../gateware/flash.py)           | SPI master, runtime pads mapping, 512-byte buffer (1 BSRAM).            |
 
 ## Capture Datapath
 
@@ -146,9 +146,10 @@ Fixed CSR map ([slogic_regs.h](../software/user/libslogic16u3/slogic_regs.h), ch
 ## Resources/Timings (Gowin 1.9.12.04, GW5AT-LV15MG132C1, version B)
 
 The design fills most of the GW5AT-15: the USB3 PHY + Device Core alone use ~70% of the logic (64-bit Link
-Layer at 62.5MHz). BSRAMs are kept for the deep buffers (USB3 packets slots: 16x1KB, capture FIFO: 2048x64, 16KB), shallow and
-initialized memories go to distributed RAM (`gowin_distributed_memories`, Gowin 1.9.10 also rejects initialized
-BSRAMs on the GW5AT-15A).
+Layer at 62.5MHz). BSRAMs are kept for the deep buffers (USB3 packets slots: 16x1KB, capture FIFO: 2048x64, 16KB), shallow
+memories go to distributed RAM (`gowin_distributed_memories`). BSRAM budget (35 blocks of 18Kb, a memory wider
+than 18 bits takes 2 blocks): capture FIFO 8, Bulk IN packets slots 8, Link Layer TX packets buffer 6, EP0 OUT
+adapter 4, EP0 Wishbone FIFO 4, EP0 buffer (descriptors) 2, Flash buffer 1: 33/35.
 
 | Build                          | Logic       | BSRAM | sys (62.5) | tx (125)  | sample (100) |
 |--------------------------------|-------------|-------|------------|-----------|--------------|
@@ -159,6 +160,7 @@ BSRAMs on the GW5AT-15A).
 | Full + outputs + `--outputs CH14,CH15` (place_option 3, route_option 2) | 13707 (91%) | 34/35 | 79.9MHz | 152.0MHz | 124.1MHz |
 | 0.3, dependencies of 2026-11-27 (USB3-PIPE 58acc49), place_option 2, route_option 2 | 14841 (99%) | 34/35 | 70.4MHz | 134.7MHz | 115.3MHz |
 | Same + `--outputs CH14,CH15` (place_option 3, route_option 2) | 14874 (99%) | 34/35 | 81.6MHz | 135.0MHz | 104.5MHz |
+| 0.3, USB3-PIPE master of 2026-12-09, Flash/EP0 buffers reworked (place_option 3, route_option 2) | 14389 (96%) | 33/35 | 72.9MHz | 137.4MHz | 118.0MHz |
 
 ¹ USB3 packets slots optimized out without the Analyzer.
 
@@ -168,10 +170,13 @@ each route algorithm in parallel (5 x 2) and keeps the one with the best margins
 - 0.3, Gowin 1.9.12, route_option 2 (default): **all 5 place algorithms meet the timings**, with the default and the `--outputs CH14,CH15` builds.
   - Worst over the 10 builds: sys ≥ 66MHz, tx ≥ 129MHz, sample ≥ 107MHz.
 - route_option 1: 8/10 (one unrouted, one at sys 58MHz).
-- **Dependencies growth (2026-12)**: with USB3-PIPE of 2026-11-27 the logic goes from 92% to 99%: 2 of the 10
-  builds meet the timings (6 unrouted), for the default and the `--outputs CH14,CH15` builds (both validated on
-  hardware). With USB3-PIPE master of 2026-12-09 (Gen 1x2, Link Commands side path) the design does not fit
-  anymore (15326/15120): to be reduced in USB3-PIPE (options) before the next release build.
+- **Dependencies growth (2026-12)**: USB3-PIPE grew from 13768 logic cells (2026-11-02) to 14843 (2026-11-27)
+  and 15326 (master of 2026-12-09, with the Link Commands side path needed by Intel xHCI hosts): over the
+  15120 of the GW5AT-15. Recovered in this design (synthesis, USB3-PIPE master):
+  - Flash core: one byte wide single port buffer instead of two 32-bit ones (4 → 1 BSRAM), capture kept
+    samples table in logic (1 BSRAM): 15326 → 15144.
+  - EP0 buffer (descriptors) in the freed BSRAMs instead of 88 RAM16s: 15144 → 14385 (96% after PnR, 2 of
+    the 10 builds meet the timings; validated on hardware).
 - Gowin results are deterministic for a netlist, but change with any netlist change.
 - What made it robust:
   - Reset-less datapath registers: sample_rst fanout ~1250 → a few hundred, less routing congestion.

@@ -267,11 +267,11 @@ class SLogicSoC(SLogicBaseSoC):
 
 def gowin_distributed_memories(platform, max_depth=64):
     """Memories mapped to distributed RAMs (syn_ramstyle attribute added to the generated Verilog
-    before the Gowin project is created), the 35 BSRAMs (half used per inferred SDPB/SDPX9B) being kept
-    for the deep buffers (USB3 packets slots, capture FIFO):
-    - Initialized memories (identifier, USB3 descriptors: small; Gowin 1.9.10 also rejects initialized
-      BSRAMs on the GW5AT-15A: PA2128).
-    - Shallow memories (depth <= max_depth: FIFOs, CDCs).
+    before the Gowin project is created), the 35 BSRAMs (a memory wider than 18 bits takes 2) being kept
+    for the deep buffers (USB3 packets slots, capture FIFO, EP0 buffer):
+    - Shallow memories (depth <= max_depth: FIFOs, CDCs, identifier).
+    The EP0 buffer (initialized with the USB3 descriptors, 172 x 32) is a BSRAM: 88 RAM16s (528 logic cells)
+    as a distributed RAM. Gowin 1.9.10 rejects initialized BSRAMs on the GW5AT-15A (PA2128).
     Memories with an asynchronous read port are mapped to distributed RAMs by LiteX (Gowin toolchain)."""
     toolchain     = platform.toolchain
     build_project = toolchain.build_project
@@ -279,8 +279,6 @@ def gowin_distributed_memories(platform, max_depth=64):
     def _build_project():
         v_file = f"{toolchain._build_name}.v"
         v      = open(v_file).read()
-        v      = re.sub(r"(reg \[\d+:0\] (\w+)\[0:\d+\]);(\s*initial begin\s*\$readmemh\(\"[^\"]+\", \2\);)",
-            r"\1" + attr + r";\3", v)
         def shallow(m):
             if ("syn_ramstyle" in m.group(0)) or (int(m.group(2)) + 1 > max_depth):
                 return m.group(0)
