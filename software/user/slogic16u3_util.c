@@ -8,6 +8,7 @@
  *
  */
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -718,8 +719,12 @@ int main(int argc, char **argv)
     if (!strcmp(argv[0], "status")) return cmd_status();
     if (!strcmp(argv[0], "reg"))    return cmd_reg(argc - 1, argv + 1);
     if (!strcmp(argv[0], "clock"))  return cmd_clock();
-    if (!strcmp(argv[0], "check"))  return cmd_check(argc > 1 ? strtoull(argv[1], NULL, 0) : 100000,
-                                                     argc > 2 ? argv[2] : "all");
+    if (!strcmp(argv[0], "check")) {
+        /* check [samples] [what]: the samples count is optional (check trigger). */
+        int has_n = argc > 1 && isdigit((unsigned char)argv[1][0]);
+        uint64_t n = has_n ? strtoull(argv[1], NULL, 0) : 0;
+        return cmd_check(n ? n : 100000, argc > 1 + has_n ? argv[1 + has_n] : "all");
+    }
     if (!strcmp(argv[0], "bench"))
         return cmd_bench(argc > 1 ? atoi(argv[1]) : 16, (uint64_t)((argc > 2 ? atof(argv[2]) : 100)*1e6),
                          argc > 3 ? atof(argv[3]) : 5.0);
