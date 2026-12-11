@@ -165,12 +165,12 @@ static void slogic_usb_qos(struct slogic_usb *u, int enable)
 #endif
 }
 
-static int slogic_usb_stream_stop(void *ctx)
+/* Pending transfers cancelled. Also done at the end of a stream, before the next control transfer: the
+ * host requests data again for the next transfer queued (answered with a NRDY), and a control transfer
+ * issued right then was seen to stall on the host (AMD xHCI: no SETUP sent, until the Bulk IN transfers
+ * are cancelled). */
+static void slogic_usb_cancel(struct slogic_usb *u)
 {
-    struct slogic_usb *u = ctx;
-
-    if (!u->streaming)
-        return SLOGIC_OK;
     for (int i = 0; i < SLOGIC_USB_XFERS; i++)
         if (!u->xfers[i].done)
             libusb_cancel_transfer(u->xfers[i].transfer);
@@ -185,6 +185,15 @@ static int slogic_usb_stream_stop(void *ctx)
         struct timeval tv = { 0, 10000 };
         libusb_handle_events_timeout_completed(u->ctx, &tv, NULL);
     }
+}
+
+static int slogic_usb_stream_stop(void *ctx)
+{
+    struct slogic_usb *u = ctx;
+
+    if (!u->streaming)
+        return SLOGIC_OK;
+    slogic_usb_cancel(u);
     u->dirty    |= !u->ended;
     u->streaming = 0;
     slogic_usb_qos(u, 0);
@@ -211,6 +220,7 @@ static int slogic_usb_stream_drain(void *ctx, const uint8_t **data, size_t *size
     *data    = x->buf;
     *size    = x->length;
     u->ended = 1;
+    slogic_usb_cancel(u);
     return SLOGIC_OK;
 }
 
@@ -281,8 +291,10 @@ static int slogic_usb_stream_read(void *ctx, const uint8_t **data, size_t *size,
     *data = x->buf;
     *size = x->length;
     *last = x->length < SLOGIC_USB_XFER_SIZE;
-    if (*last)
+    if (*last) {
         u->ended = 1;
+        slogic_usb_cancel(u);
+    }
     else
         u->pending = u->head;
     u->head = (u->head + 1) % SLOGIC_USB_XFERS;
