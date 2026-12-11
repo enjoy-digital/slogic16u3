@@ -113,12 +113,17 @@ algorithms meet the timings (doc/GATEWARE.md, Resources/Timings).
      is done; gateware: zero-length packet (validated on hardware with the library
      of before the host fix: 1016/1019/1023/2041/3065/262139/262144/524288 samples of 8 channels).
    - **Fixed** (host): data of an aborted capture returned by the first capture of the next session.
-   - **Open**: EP0 control transfers time out (about 1 in 1500 to 2500 short captures at low rates) and stay
-     so until the pending Bulk IN transfers are cancelled (reopen): `check` then fails all its next captures
-     (1 run in ~10). Seen with USB3-PIPE of 2026-12-04 and master of 2026-12-09 (AMD xHCI). It starts
-     right after the end of a stream (short packet acknowledged, next host transfers pending: the first
-     register read still answers, the next one does not), the PHY stays in U0. To trace with the Link Layer
-     state CSRs (`core.add_csr()`) over JTAGBone while it is stuck.
+   - **Worked around** (host), cause open: EP0 control transfers time out (about 1 in 1100 short captures at
+     low rates) until the pending Bulk IN transfers are cancelled: `check` then failed all its next captures
+     (1 run in ~10). Seen with USB3-PIPE of 2026-12-04 and master of 2026-12-09 (AMD Matisse xHCI). Traced
+     on the device over JTAGBone (Header Packets history, Link Layer state):
+     - It starts at the end of a stream: short DP, ACK TP (NumP=0), ACK TP (NumP=16: next host transfer
+       queued), NRDY. The host then only sends ITPs: no SETUP for the control transfers, even 5ms later.
+     - Same Header Packets as a capture that ends well; no Recovery, LBAD or retry, Header Packets all
+       acknowledged, link in U0.
+     - None in 16000 captures with a single host transfer queued (no second request, no NRDY).
+     - libslogic16u3: the transfers still queued are cancelled when the stream ends (16000 captures OK).
+     - Left: what differs below the Header Packets (timings, Link Commands order) when the host stalls.
 
 ## Flash Layout / Update
 
