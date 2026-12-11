@@ -48,7 +48,8 @@ Host stack (layered, C first):
 | 8  | Remote update            | Flash pads probe, update with verify (app region only), DFU loader client, recovery docs.             | Done (sim)        |
 | 9  | Hardware bring-up        | USB3 link, pattern capture, inputs, sample clock accuracy, rates, throughput, update on hardware.     | In progress       |
 | 10 | Docs                     | README, GATEWARE/SOFTWARE/UPDATE/HARDWARE, promo video and stills.                                   | Done              |
-| 11 | Hardware trigger (#1)    | Edge/level/pattern trigger, pre-trigger window in the capture FIFO, libslogic16u3/tools/sigrok/bridge. | Done (sim)        |
+| 11 | Hardware trigger (#1)    | Edge/level/pattern trigger, pre-trigger window in the capture FIFO, libslogic16u3/tools/sigrok/bridge. | Done (hardware)   |
+| 12 | Outputs                  | Tristate AUX IOs + output channels (build option): trigger out, sync, periodic, GPIO, loopback test.   | Hardware (levels open) |
 
 ## Timing Closure (GW5AT-15B, Gowin 1.9.12.04)
 
@@ -62,8 +63,8 @@ Host stack (layered, C first):
 Full design: 13.3K/15.1K logic (88%), 95% CLS, 26/35 BSRAM, 2/2 PLLs. Gowin 1.9.12: timings met with 4 of the 5
 place algorithms (0: unrouted), place_option 2 with the best margins (default); 1.9.10 only met them with
 place_option 2. Gowin PnR has no seed: `scripts/build_best.py` builds the place algorithms in parallel and keeps
-the one with the best margins (as slogic16u3-trace). Next steps for robustness if needed: limit stage
-pipelining (sample clock), MaxBurst 4.
+the one with the best margins (as slogic16u3-trace). Gateware 0.3: route_option 2 by default, all the place
+algorithms meet the timings (doc/GATEWARE.md, Resources/Timings).
 
 ## Hardware Bring-up Steps
 
@@ -93,7 +94,18 @@ pipelining (sample clock), MaxBurst 4.
    fabric USB 2.0 is marginal on some hosts (AMD xHCI here: `error -71`): through a USB 2.0 hub, with transfer
    retries in the DFU client. **Open**: `slogic16u3_util flash update` (remote, from our gateware: MSPI pads probe),
    then a first release (`scripts/release.py`).
-7. sigrok-cli/PulseView, ngscopeclient on the hardware.
+7. sigrok-cli/PulseView, ngscopeclient on the hardware. **Done** for sigrok-cli (scan, pattern generator UART
+   decoded, hardware trigger and soft trigger fallback).
+8. **Done**: hardware trigger (gateware 0.3 over JTAG): `slogic16u3_util check` 237/237 (trigger positions and
+   every sample), 10s triggered captures at 400MB/s with a full pre-trigger window (4/8/16 channels, no
+   overflow). Finding: the trigger status of the previous capture could be accepted by the next one (generation
+   bit toggled one cycle before `triggered` cleared, sampled by the status CDC: first words dropped, 2/40
+   captures): generation registered with the status.
+9. Outputs: **Done** without probes: AUX0 GPIO drive/tristate (pad readback), `--outputs CH14,CH15` build:
+   `loopback CH15 CH15`/`CH14 CH14` (output read back through its own pad and IDES8: latency 5 cycles), trigger
+   out (CH14 periodic as the trigger source, CH15 pulse captured: trigger sample + 12 cycles + delay, exact
+   width, 40/40). **Open**: AUX0 wired to CH0 (`loopback AUX0 CH0`), levels/drive at the connector (scope), two
+   units sync. AUX1 reads random levels when left open (no pull).
 
 ## Flash Layout / Update
 

@@ -185,6 +185,37 @@ class TestTrigger(unittest.TestCase):
         self.assertEqual(status["count"], 500)
         self.assertEqual(unpack(words, 0, 500), capture_reference(inputs, 3, 0, 500))
 
+    def test_stale_status(self):
+        # The trigger status of a capture is never seen by the next one, not even for one cycle (the
+        # status CDC can sample any cycle): triggered capture, then a capture that can't match.
+        prng   = random.Random(60)
+        inputs = toggling_inputs(prng, RATIO*1000, 0.002)
+        dut    = Analyzer(ratio=RATIO, fifo_depth=FIFO_DEPTH, cd="sys")
+        seen   = {"triggered": 0, "stale": 0}
+        def generator():
+            yield dut.limit.eq(150)
+            yield dut.pretrigger.eq(12)
+            yield dut.trigger_enable.eq(1)
+            yield dut.source.ready.eq(1)
+            for cond, check in [(dict(rising=0x0002), False), (dict(zero=0x0001, one=0x0001), True)]:
+                for name in ["zero", "one", "rising", "falling"]:
+                    yield getattr(dut, "trigger_" + name).eq(cond.get(name, 0))
+                for _ in range(8):
+                    yield
+                yield dut.enable.eq(1)
+                for cycle in range(1000):
+                    yield dut.samples.eq(sum(inputs[RATIO*cycle + i] << (16*i) for i in range(RATIO)))
+                    yield
+                    if check and not (yield dut.start): # Start cycle: previous status still there.
+                        seen["stale"] += (yield dut.triggered)
+                    elif (yield dut.source.valid) and (yield dut.source.last):
+                        break
+                seen["triggered"] += (yield dut.triggered)
+                yield dut.enable.eq(0)
+        run_simulation(dut, generator())
+        self.assertEqual(seen["triggered"], 1)
+        self.assertEqual(seen["stale"], 0)
+
     def test_clock_domains(self):
         # Capture in the sample clock domain, window in sys (status CDC, capture generations): two
         # successive triggered captures (the second must not use the trigger status of the first).
