@@ -162,7 +162,7 @@ class SLogicSoC(SLogicBaseSoC):
             link_words    = 2,
             pipe_cd       = "tx",
             pipe_clk_freq = usb3_clk_freq,
-            pipe_rx_depth = 64,  # No Bulk OUT: control/link traffic only from the host.
+            pipe_rx_depth = 32,  # No Bulk OUT: control/link traffic only from the host.
             with_u1u2     = False)
         self.add_usb3_phy_status(usb3_phy)
 

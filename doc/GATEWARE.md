@@ -161,6 +161,7 @@ adapter 4, EP0 Wishbone FIFO 4, EP0 buffer (descriptors) 2, Flash buffer 1: 33/3
 | 0.3, dependencies of 2026-11-27 (USB3-PIPE 58acc49), place_option 2, route_option 2 | 14841 (99%) | 34/35 | 70.4MHz | 134.7MHz | 115.3MHz |
 | Same + `--outputs CH14,CH15` (place_option 3, route_option 2) | 14874 (99%) | 34/35 | 81.6MHz | 135.0MHz | 104.5MHz |
 | 0.3, USB3-PIPE master of 2026-12-09, Flash/EP0 buffers reworked (place_option 3, route_option 2) | 14389 (96%) | 33/35 | 72.9MHz | 137.4MHz | 118.0MHz |
+| Same + PHY RX FIFO of 32 entries (place_option 3, route_option 2) | 14124 (94%) | 33/35 | 76.3MHz | 145.1MHz | 114.7MHz |
 
 ¹ USB3 packets slots optimized out without the Analyzer.
 
@@ -172,6 +173,9 @@ each route algorithm in parallel (5 x 2) and keeps the one with the best margins
 - route_option 1: 8/10 (one unrouted, one at sys 58MHz).
 - USB3-PIPE master of 2026-12-09 (14389 logic cells, 96%): route_option 2 meets the timings with 4 of the 5
   place algorithms (not place_option 0), route_option 1 no longer routes (unrouted nets).
+- PHY RX FIFO of 32 entries (distributed RAM, 64 before: 265 logic cells less; no Bulk OUT endpoint, the
+  512-byte EP0 Data Packets accumulate ~6 entries): 14124 logic cells (94%), 3 of the 5 place algorithms meet
+  the timings with route_option 2 (place_option 2, 3 and 4).
 - **Dependencies growth (2026-12)**: USB3-PIPE grew from 13768 logic cells (2026-11-02) to 14843 (2026-11-27)
   and 15326 (master of 2026-12-09, with the Link Commands side path needed by Intel xHCI hosts): over the
   15120 of the GW5AT-15. Recovered in this design (synthesis, USB3-PIPE master):
