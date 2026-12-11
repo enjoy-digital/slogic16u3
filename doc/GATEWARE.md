@@ -119,6 +119,8 @@ accuracy). `slogic16u3_util clock` measures the sample clock against the host cl
   | Host CSR write → output | resynchronized to the sample clock (2 cycles) + USB control transfer (ms range) |
 
   The loopback self-test (`slogic16u3_util loopback`) measures the whole path on hardware: output → pad → wire → input → IDES8.
+  Measured on hardware with an output channel read back through its own pad (`loopback CH15 CH15`): 5 cycles
+  (generator → output 1 + input path 4); captured trigger sample → captured trigger pulse: 12 cycles (8 + 4).
 - **Electrical** (output channels): see doc/HARDWARE.md. The output goes through the input divider, giving ~1.2-1.5V at the connector with weak drive. The pin captures with the LVCMOS33 threshold (~4.3V at the connector).
 - **Uses:**
   - Trigger out for a scope.
@@ -155,6 +157,8 @@ BSRAMs on the GW5AT-15A).
 | Full + hardware trigger (0.2, place_option 2, CRC-32 cascade) | 13823 (92%) | 34/35 | 75.9MHz | 143.9MHz | 106.4MHz |
 | Full + outputs (0.3, AUX IOs, place_option 3, route_option 2) | 13759 (91%) | 34/35 | 78.4MHz | 163.6MHz | 124.8MHz |
 | Full + outputs + `--outputs CH14,CH15` (place_option 3, route_option 2) | 13707 (91%) | 34/35 | 79.9MHz | 152.0MHz | 124.1MHz |
+| 0.3, dependencies of 2026-11-27 (USB3-PIPE 58acc49), place_option 2, route_option 2 | 14841 (99%) | 34/35 | 70.4MHz | 134.7MHz | 115.3MHz |
+| Same + `--outputs CH14,CH15` (place_option 3, route_option 2) | 14874 (99%) | 34/35 | 81.6MHz | 135.0MHz | 104.5MHz |
 
 ¹ USB3 packets slots optimized out without the Analyzer.
 
@@ -164,6 +168,10 @@ each route algorithm in parallel (5 x 2) and keeps the one with the best margins
 - 0.3, Gowin 1.9.12, route_option 2 (default): **all 5 place algorithms meet the timings**, with the default and the `--outputs CH14,CH15` builds.
   - Worst over the 10 builds: sys ≥ 66MHz, tx ≥ 129MHz, sample ≥ 107MHz.
 - route_option 1: 8/10 (one unrouted, one at sys 58MHz).
+- **Dependencies growth (2026-12)**: with USB3-PIPE of 2026-11-27 the logic goes from 92% to 99%: 2 of the 10
+  builds meet the timings (6 unrouted), for the default and the `--outputs CH14,CH15` builds (both validated on
+  hardware). With USB3-PIPE master of 2026-12-09 (Gen 1x2, Link Commands side path) the design does not fit
+  anymore (15326/15120): to be reduced in USB3-PIPE (options) before the next release build.
 - Gowin results are deterministic for a netlist, but change with any netlist change.
 - What made it robust:
   - Reset-less datapath registers: sample_rst fanout ~1250 → a few hundred, less routing congestion.
