@@ -110,11 +110,15 @@ algorithms meet the timings (doc/GATEWARE.md, Resources/Timings).
 10. Findings of 2026-12-11 (randomized short captures, `slogic16u3_util check` in a loop):
    - **Fixed**: a capture ending on a packet boundary (data padded to 64-bit words: multiple of 1024 bytes) had
      no short packet: host transfer pending, nothing returned. Host: pending transfer collected when the capture
-     is done; gateware: zero-length packet (sim only: to validate on hardware).
+     is done; gateware: zero-length packet (validated on hardware with the library
+     of before the host fix: 1016/1019/1023/2041/3065/262139/262144/524288 samples of 8 channels).
    - **Fixed** (host): data of an aborted capture returned by the first capture of the next session.
-   - **Open**: EP0 control transfers time out (about 1 in 1500 short captures at low rates) and stay so until
-     the pending Bulk IN transfers are cancelled (reopen): `check` then fails all its next captures (1 run in
-     ~10). Seen with USB3-PIPE of 2026-12-04; to trace (Link Layer events) with the JTAG debug build.
+   - **Open**: EP0 control transfers time out (about 1 in 1500 to 2500 short captures at low rates) and stay
+     so until the pending Bulk IN transfers are cancelled (reopen): `check` then fails all its next captures
+     (1 run in ~10). Seen with USB3-PIPE of 2026-12-04 and master of 2026-12-09 (AMD xHCI). It starts
+     right after the end of a stream (short packet acknowledged, next host transfers pending: the first
+     register read still answers, the next one does not), the PHY stays in U0. To trace with the Link Layer
+     state CSRs (`core.add_csr()`) over JTAGBone while it is stuck.
 
 ## Flash Layout / Update
 

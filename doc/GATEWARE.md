@@ -170,6 +170,8 @@ each route algorithm in parallel (5 x 2) and keeps the one with the best margins
 - 0.3, Gowin 1.9.12, route_option 2 (default): **all 5 place algorithms meet the timings**, with the default and the `--outputs CH14,CH15` builds.
   - Worst over the 10 builds: sys ≥ 66MHz, tx ≥ 129MHz, sample ≥ 107MHz.
 - route_option 1: 8/10 (one unrouted, one at sys 58MHz).
+- USB3-PIPE master of 2026-12-09 (14389 logic cells, 96%): route_option 2 meets the timings with 4 of the 5
+  place algorithms (not place_option 0), route_option 1 no longer routes (unrouted nets).
 - **Dependencies growth (2026-12)**: USB3-PIPE grew from 13768 logic cells (2026-11-02) to 14843 (2026-11-27)
   and 15326 (master of 2026-12-09, with the Link Commands side path needed by Intel xHCI hosts): over the
   15120 of the GW5AT-15. Recovered in this design (synthesis, USB3-PIPE master):
