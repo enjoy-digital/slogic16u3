@@ -10,9 +10,11 @@
   functions are probed by the host: JEDEC ID read with each mapping). All pads are inputs while the
   core is disabled (default), pads in `high` are driven high when enabled (ex: WP_N/HOLD_N).
 - Transfers: full-duplex SPI mode 0 transfers of `length` bytes from a buffer (Wishbone, bytes in
-  little-endian words): bytes sent from the TX buffer (Wishbone writes), bytes received to the RX buffer
-  (Wishbone reads, at the same offsets). CS_N asserted during the transfer, kept asserted after it with
-  `hold` (multi-part commands). TX/RX buffers: simple dual port memories (BSRAMs).
+  little-endian words): the bytes to send are written to the buffer (Wishbone writes), each received
+  byte replaces the sent one (Wishbone reads, at the same offsets): the buffer is written before each
+  transfer. CS_N asserted during the transfer, kept asserted after it with `hold` (multi-part commands).
+  Buffer: one single port byte memory (1 BSRAM: wider than 18 bits, a Gowin memory takes 2), Wishbone
+  words accessed byte per byte (5 cycles per access), held while a transfer is running.
 
 A 512-byte buffer covers a Page Program (4-byte header + 256 bytes) or a read of up to 508 bytes in a
 single transfer.
@@ -65,27 +67,42 @@ class Flash(LiteXModule):
         # # #
 
         # Buffer -----------------------------------------------------------------------------------
-        words  = buffer_size//4
-        tx_mem = Memory(32, words)
-        rx_mem = Memory(32, words)
-        tx_wr  = tx_mem.get_port(write_capable=True, we_granularity=8)
-        tx_rd  = tx_mem.get_port(has_re=False)
-        rx_wr  = rx_mem.get_port(write_capable=True, we_granularity=8)
-        rx_rd  = rx_mem.get_port(has_re=False)
-        self.specials += tx_mem, tx_wr, tx_rd, rx_mem, rx_wr, rx_rd
+        mem  = Memory(8, buffer_size)
+        port = mem.get_port(write_capable=True)
+        self.specials += mem, port
 
-        # Wishbone: writes to the TX buffer, reads from the RX buffer (ack one cycle after the
-        # request: synchronous read).
+        # Wishbone: word accesses byte per byte while no transfer is running (synchronous read: byte
+        # i read on cycle i + 1, ack on cycle 5).
+        index  = Signal(max=buffer_size + 1) # Byte index of the transfer.
+        store  = Signal()
+        shift  = Signal(8)
+        access = Signal()
+        cnt    = Signal(3)
         self.comb += [
-            tx_wr.adr.eq(bus.adr[:log2_int(words)]),
-            tx_wr.dat_w.eq(bus.dat_w),
-            [tx_wr.we[i].eq(bus.cyc & bus.stb & bus.we & bus.sel[i] & ~bus.ack) for i in range(4)],
-            rx_rd.adr.eq(bus.adr[:log2_int(words)]),
-            bus.dat_r.eq(rx_rd.dat_r),
+            access.eq(bus.cyc & bus.stb & ~bus.ack & ~self.busy),
+            If(self.busy,
+                port.adr.eq(index),
+                port.dat_w.eq(shift),
+                port.we.eq(store),
+            ).Else(
+                port.adr.eq(Cat(cnt[:2], bus.adr[:log2_int(buffer_size//4)])),
+                port.dat_w.eq(Array([bus.dat_w[8*i:8*(i + 1)] for i in range(4)])[cnt[:2]]),
+                port.we.eq(access & bus.we & ~cnt[2] & Array([bus.sel[i] for i in range(4)])[cnt[:2]]),
+            ),
         ]
         self.sync += [
             bus.ack.eq(0),
-            If(bus.cyc & bus.stb & ~bus.ack, bus.ack.eq(1)),
+            If(access,
+                Case(cnt, {i + 1: bus.dat_r[8*i:8*(i + 1)].eq(port.dat_r) for i in range(4)}),
+                If(cnt == 4,
+                    bus.ack.eq(1),
+                    cnt.eq(0),
+                ).Else(
+                    cnt.eq(cnt + 1)
+                )
+            ).Else(
+                cnt.eq(0)
+            ),
         ]
 
         # Pads -------------------------------------------------------------------------------------
@@ -138,17 +155,8 @@ class Flash(LiteXModule):
                 tickc.eq(tickc - 1)
             )
         ]
-        index = Signal(max=buffer_size + 1) # Byte index.
-        bit   = Signal(3)
-        shift = Signal(8)
-        held  = Signal()
-        byte_sel = Signal(2)
-        self.comb += [
-            tx_rd.adr.eq(index[2:]),
-            rx_wr.adr.eq(index[2:]),
-            byte_sel.eq(index[:2]),
-            rx_wr.dat_w.eq(Replicate(shift, 4)),
-        ]
+        bit  = Signal(3)
+        held = Signal()
 
         self.fsm = fsm = FSM(reset_state="IDLE")
         fsm.act("IDLE",
@@ -166,7 +174,7 @@ class Flash(LiteXModule):
         )
         fsm.act("LOAD-WAIT",
             self.busy.eq(1),
-            NextValue(shift, Array([tx_rd.dat_r[8*i:8*(i + 1)] for i in range(4)])[byte_sel]),
+            NextValue(shift, port.dat_r),
             NextValue(bit, 7),
             If(tick, NextState("LOW"))
         )
@@ -192,7 +200,7 @@ class Flash(LiteXModule):
         )
         fsm.act("STORE",
             self.busy.eq(1),
-            [rx_wr.we[i].eq(byte_sel == i) for i in range(4)],
+            store.eq(1),
             NextValue(index, index + 1),
             If(index + 1 == self.length,
                 NextValue(held, self.hold),
