@@ -90,8 +90,33 @@ class USB3Device(LiteXModule):
         ]
 
         # Bulk IN ----------------------------------------------------------------------------------
+        # A stream ending on a packet boundary is followed by a zero-length packet (a word without valid
+        # bytes): the host transfer ends on a short packet, else it stays pending with the last data.
+        words = 1024//(data_width//8)
+        count = Signal(max=words)
+        zlp   = Signal()
         self.comb += [
-            sink.connect(bulk_in.sink, omit={"be", "first"}),
-            bulk_in.sink.be.eq(2**(data_width//8) - 1),
             bulk_in.flush.eq(self.flush),
+            If(zlp,
+                bulk_in.sink.valid.eq(1),
+                bulk_in.sink.last.eq(1),
+                bulk_in.sink.be.eq(0),
+            ).Else(
+                sink.connect(bulk_in.sink, omit={"be", "first"}),
+                bulk_in.sink.be.eq(2**(data_width//8) - 1),
+            )
+        ]
+        self.sync += [
+            If(self.flush,
+                count.eq(0),
+                zlp.eq(0),
+            ).Elif(zlp,
+                If(bulk_in.sink.ready, zlp.eq(0))
+            ).Elif(sink.valid & sink.ready,
+                count.eq(count + 1), # Modulo words.
+                If(sink.last,
+                    count.eq(0),
+                    zlp.eq(count == words - 1),
+                )
+            )
         ]

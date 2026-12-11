@@ -140,6 +140,22 @@ class TestSystem(unittest.TestCase):
             self.assertEqual((yield from csr_read(soc, host, "analyzer_count", n=2)), limit)
         self.run_system(scenario)
 
+    def test_packet_boundary_capture(self):
+        # 509 samples of 16 channels: 1018 bytes, 1024 with the padding of the last word: a stream ending
+        # on a packet boundary is followed by a zero-length packet (end of the host transfer).
+        limit, divider, mode = 509, 4, 2
+        def scenario(soc, host):
+            yield from csr_write(soc, host, "analyzer_divider", divider)
+            yield from csr_write(soc, host, "analyzer_limit", limit, n=2)
+            yield from csr_write(soc, host, "analyzer_control", (mode << 4) | (1 << 8) | 1)
+            packets, _ = yield from pyhost_bulk_in(host, ept=1, count=2)
+            self.assertEqual([len(p) for p in packets], [1024, 0])
+            data = [b for p in packets for b in p]
+            words = [int.from_bytes(bytes(data[i:i+8]), "little") for i in range(0, len(data), 8)]
+            ref = capture_reference(list(range(65536)), divider, mode, limit)
+            self.assertEqual(unpack(words, mode, limit), ref)
+        self.run_system(scenario)
+
     def test_trigger_capture(self):
         # 16 channels, divider 4, counter pattern (sample i = 4*i): level trigger on 0x0190 (sample
         # 100), 10 words of pre-trigger (from sample 60), 200 samples from the trigger cycle (to 300).

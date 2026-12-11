@@ -107,6 +107,29 @@ algorithms meet the timings (doc/GATEWARE.md, Resources/Timings).
    width, 40/40). **Open**: AUX0 wired to CH0 (`loopback AUX0 CH0`), levels/drive at the connector (scope), two
    units sync. AUX1 reads random levels when left open (no pull).
 
+10. Findings of 2026-12-11 (randomized short captures, `slogic16u3_util check` in a loop):
+   - **Fixed**: a capture ending on a packet boundary (data padded to 64-bit words: multiple of 1024 bytes) had
+     no short packet: host transfer pending, nothing returned. Host: pending transfer collected when the capture
+     is done; gateware: zero-length packet (validated on hardware with the library
+     of before the host fix: 1016/1019/1023/2041/3065/262139/262144/524288 samples of 8 channels).
+   - **Fixed** (host): data of an aborted capture returned by the first capture of the next session.
+   - **Worked around** (host), cause open: EP0 control transfers time out (about 1 in 1100 short captures at
+     low rates) until the pending Bulk IN transfers are cancelled: `check` then failed all its next captures
+     (1 run in ~10). Seen with USB3-PIPE of 2026-12-04 and master of 2026-12-09 (AMD Matisse xHCI). Traced
+     on the device over JTAGBone (Header Packets history, Link Layer state):
+     - It starts at the end of a stream: short DP, ACK TP (NumP=0), ACK TP (NumP=16: next host transfer
+       queued), NRDY. The host then only sends ITPs: no SETUP for the control transfers, even 5ms later.
+     - Same Header Packets as a capture that ends well; no Recovery, LBAD or retry, Header Packets all
+       acknowledged, link in U0.
+     - None in 16000 captures with a single host transfer queued (no second request, no NRDY).
+     - libslogic16u3: the transfers still queued are cancelled when the stream ends (16000 captures OK).
+     - Below the Header Packets (trace of the framing words of both directions at the PIPE, 16ns
+       resolution): same order and timings as a capture that ends well (ACK TP received, LGOOD_n and LCRD_x
+       sent 0.35us later, NRDY 50ns after them, its LGOOD_n and LCRD_x received 0.85us later). Holding the
+       next packet until the LGOOD_n of every Header Packet received is queued (an ITP right before the ACK
+       TP) does not change it. Nothing found on the device side: seen as a host controller behavior, not
+       tested on another host.
+
 ## Flash Layout / Update
 
 | Region            | Content                                                     | Written by                         |

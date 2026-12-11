@@ -173,7 +173,7 @@ class Capture(LiteXModule):
         pos   = [Signal(7) for _ in range(ratio)]
         # Kept samples in the cycle: k = ceil((ratio - skip)/divsat) (positions < ratio), from a table of
         # the registered skip and the quasi-static divsat (timings: no adders/compares/popcount).
-        k       = Signal(4)
+        k       = Signal(4, attr={("syn_romstyle", "logic")}) # Not a block ROM (BSRAMs kept for the buffers).
         k_cases = {"default": k.eq(0)}
         for sk in range(ratio):
             for ds in range(1, ratio + 1):
@@ -187,7 +187,7 @@ class Capture(LiteXModule):
         # configurations.
         lane_bits = [16, 16, 8, 8, 4, 4, 4, 4]
         d1        = [Signal(lane_bits[j], reset_less=True) for j in range(ratio)]
-        d1_k      = Signal(4)
+        d1_k      = Signal(4, attr={("syn_romstyle", "logic")})
         d1_run    = Signal()
         for j in range(ratio):
             choices = Array([s1[nchannels*i:nchannels*i + lane_bits[j]] for i in range(ratio)])

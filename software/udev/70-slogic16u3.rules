@@ -1,3 +1,6 @@
 # SLogic16U3: LiteX gateware (USB3-PIPE, product "SLogic16U3 LiteX") and Sipeed DFU loader (MODE button).
 SUBSYSTEM=="usb", ATTRS{idVendor}=="1d50", ATTRS{idProduct}=="605a", MODE="0666", TAG+="uaccess"
 SUBSYSTEM=="usb", ATTRS{idVendor}=="359f", ATTRS{idProduct}=="30f1", MODE="0666", TAG+="uaccess"
+# CPU latency request held by libslogic16u3 while capturing (idle hosts pausing the Bulk IN endpoint: device FIFO
+# overflows at some rates). uaccess is applied by systemd's 73-seat-late.rules: this file is numbered below 73.
+KERNEL=="cpu_dma_latency", SUBSYSTEM=="misc", TAG+="uaccess"

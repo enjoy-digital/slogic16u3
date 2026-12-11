@@ -423,10 +423,10 @@ index 00000000..e7e87ca5
 +SR_REGISTER_DEV_DRIVER(litex_slogic_driver_info);
 diff --git a/src/hardware/litex-slogic/libslogic16u3/slogic.c b/src/hardware/litex-slogic/libslogic16u3/slogic.c
 new file mode 100644
-index 00000000..71f9be3a
+index 00000000..9a130d38
 --- /dev/null
 +++ b/src/hardware/litex-slogic/libslogic16u3/slogic.c
-@@ -0,0 +1,572 @@
+@@ -0,0 +1,766 @@
 +/* SPDX-License-Identifier: BSD-2-Clause
 + *
 + * libslogic16u3: device, registers, configuration and capture.
@@ -440,6 +440,7 @@ index 00000000..71f9be3a
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
++#include <strings.h>
 +#include <time.h>
 +
 +#include "slogic.h"
@@ -545,6 +546,13 @@ index 00000000..71f9be3a
 +    info->base_rate  = regs[3];
 +    if (info->magic != SLOGIC_MAGIC || (info->version >> 16) != 0 || !info->ratio)
 +        return SLOGIC_ERR_DEVICE;
++    if ((info->version & 0xffff) >= 3) {
++        uint32_t oc;
++        if ((r = slogic_read32(dev, SLOGIC_ANALYZER_OUT_CONFIG, &oc)))
++            return r;
++        info->naux            = SLOGIC_OUT_CONFIG_NAUX(oc);
++        info->output_channels = (uint16_t)SLOGIC_OUT_CONFIG_CHANNELS(oc);
++    }
 +
 +    /* Identifier: one character per CSR word, NUL terminated. */
 +    if ((r = slogic_read_burst(dev, SLOGIC_IDENTIFIER_BASE, ident, 64)))
@@ -810,6 +818,7 @@ index 00000000..71f9be3a
 +    dev->bytes         = 0;
 +    dev->ended         = 0;
 +    dev->trig_known    = 0;
++    dev->idle_done     = 0;
 +    dev->trig_sample   = 0;
 +    dev->trig_offset   = 0;
 +    dev->samples_limit = config->trigger_enable ? 0 : config->limit;
@@ -853,6 +862,44 @@ index 00000000..71f9be3a
 +    return SLOGIC_OK;
 +}
 +
++/* Next buffer of the stream. The gateware ends the stream with a short packet, but a capture whose data
++ * ends on a packet boundary (multiple of 1024 bytes) leaves the host transfer pending: when no buffer
++ * completes while the capture is done, the data received by the pending buffer is collected. */
++static int slogic_stream_read(struct slogic_dev *dev, const uint8_t **data, size_t *size, int *last, int timeout_ms)
++{
++    const int slice_ms = 200;
++    double t0 = slogic_time();
++
++    if (!dev->t->stream_drain)
++        return dev->t->stream_read(dev->ctx, data, size, last, timeout_ms);
++    for (;;) {
++        int remaining = timeout_ms < 0 ? slice_ms : timeout_ms - (int)((slogic_time() - t0)*1e3);
++        uint32_t status;
++        int r;
++        if (remaining < 0)
++            remaining = 0;
++        r = dev->t->stream_read(dev->ctx, data, size, last, remaining < slice_ms ? remaining : slice_ms);
++        if (r != SLOGIC_ERR_TIMEOUT) {
++            dev->idle_done = 0;
++            return r;
++        }
++        if (!slogic_read32(dev, SLOGIC_ANALYZER_STATUS, &status) && (status & SLOGIC_STATUS_DONE)) {
++            /* Done and no data for two slices: the device buffers (32KB) are empty. */
++            if (++dev->idle_done >= 2) {
++                dev->idle_done = 0;
++                if ((r = dev->t->stream_drain(dev->ctx, data, size)))
++                    return r;
++                *last = 1;
++                return SLOGIC_OK;
++            }
++        } else {
++            dev->idle_done = 0;
++        }
++        if (timeout_ms >= 0 && (slogic_time() - t0)*1e3 >= timeout_ms)
++            return SLOGIC_ERR_TIMEOUT;
++    }
++}
++
 +int slogic_capture_read(struct slogic_dev *dev, const uint8_t **data, size_t *size, int timeout_ms)
 +{
 +    int last = 0;
@@ -862,7 +909,7 @@ index 00000000..71f9be3a
 +        return SLOGIC_ERR_ARG;
 +    if (!dev->capturing || dev->ended)
 +        return SLOGIC_ERR_END;
-+    r = dev->t->stream_read(dev->ctx, data, size, &last, timeout_ms);
++    r = slogic_stream_read(dev, data, size, &last, timeout_ms);
 +    if (r)
 +        return r;
 +    if (dev->config.trigger_enable && !dev->trig_known && (*size || last)) {
@@ -948,6 +995,153 @@ index 00000000..71f9be3a
 +    return SLOGIC_OK;
 +}
 +
++/* Outputs */
++/*---------*/
++
++static unsigned popcount16(uint16_t v)
++{
++    unsigned n = 0;
++    for (; v; v &= v - 1)
++        n++;
++    return n;
++}
++
++unsigned slogic_output_count(const struct slogic_info *info)
++{
++    if (!info || (info->version & 0xffff) < 3)
++        return 0;
++    return info->naux + popcount16(info->output_channels);
++}
++
++int slogic_output_channel(const struct slogic_info *info, unsigned out)
++{
++    if (!info || out >= slogic_output_count(info) || out < info->naux)
++        return -1;
++    unsigned k = out - info->naux;
++    for (int c = 0; c < 16; c++)
++        if ((info->output_channels >> c) & 1) {
++            if (!k)
++                return c;
++            k--;
++        }
++    return -1;
++}
++
++int slogic_output_name(const struct slogic_info *info, unsigned out, char *name, size_t size)
++{
++    if (!info || !name || out >= slogic_output_count(info))
++        return SLOGIC_ERR_ARG;
++    if (out < info->naux)
++        snprintf(name, size, "AUX%u", out);
++    else
++        snprintf(name, size, "CH%d", slogic_output_channel(info, out));
++    return SLOGIC_OK;
++}
++
++int slogic_output_find(const struct slogic_info *info, const char *name)
++{
++    char n[16];
++    for (unsigned i = 0; name && i < slogic_output_count(info); i++)
++        if (!slogic_output_name(info, i, n, sizeof(n)) && !strcasecmp(n, name))
++            return (int)i;
++    return -1;
++}
++
++int slogic_output_source_parse(const char *s, unsigned *source)
++{
++    static const char *names[] = { "gpio", "trigger", "armed", "capture", "periodic" };
++    if (!s || !source)
++        return SLOGIC_ERR_ARG;
++    for (unsigned i = 0; i < sizeof(names)/sizeof(names[0]); i++)
++        if (!strcasecmp(s, names[i])) {
++            *source = i;
++            return SLOGIC_OK;
++        }
++    if (!strncasecmp(s, "gen", 3) && s[3] >= '0' && s[3] <= '7' && !s[4]) {
++        *source = SLOGIC_OUT_GENERATOR + (unsigned)(s[3] - '0');
++        return SLOGIC_OK;
++    }
++    return SLOGIC_ERR_ARG;
++}
++
++const char *slogic_output_source_name(unsigned source, char *buf, size_t size)
++{
++    static const char *names[] = { "gpio", "trigger", "armed", "capture", "periodic" };
++    if (source < sizeof(names)/sizeof(names[0]))
++        snprintf(buf, size, "%s", names[source]);
++    else if (source >= SLOGIC_OUT_GENERATOR && source < SLOGIC_OUT_GENERATOR + 8)
++        snprintf(buf, size, "gen%u", source - SLOGIC_OUT_GENERATOR);
++    else
++        snprintf(buf, size, "?");
++    return buf;
++}
++
++int slogic_output_get(struct slogic_dev *dev, unsigned out, struct slogic_output *o)
++{
++    uint32_t ctrl, sel;
++    int r;
++    if (!dev || !o || out >= slogic_output_count(&dev->info))
++        return SLOGIC_ERR_ARG;
++    if ((r = slogic_read32(dev, SLOGIC_ANALYZER_OUT_CTRL, &ctrl)) || (r = slogic_read32(dev, SLOGIC_ANALYZER_OUT_SEL, &sel)))
++        return r;
++    o->enable = (ctrl >> out) & 1;
++    o->invert = (ctrl >> (8 + out)) & 1;
++    o->level  = (ctrl >> (16 + out)) & 1;
++    o->source = (sel >> (4*out)) & 0xf;
++    return SLOGIC_OK;
++}
++
++int slogic_output_set(struct slogic_dev *dev, unsigned out, const struct slogic_output *o)
++{
++    uint32_t ctrl, sel;
++    int r;
++    if (!dev || !o || out >= slogic_output_count(&dev->info) || o->source > 0xf)
++        return SLOGIC_ERR_ARG;
++    if ((r = slogic_read32(dev, SLOGIC_ANALYZER_OUT_CTRL, &ctrl)) || (r = slogic_read32(dev, SLOGIC_ANALYZER_OUT_SEL, &sel)))
++        return r;
++    /* Source/levels first, then the output enable (no glitch from a previous source). */
++    sel  = (sel & ~(0xfu << (4*out))) | (o->source << (4*out));
++    ctrl = (ctrl & ~((1u << (8 + out)) | (1u << (16 + out)))) |
++           ((uint32_t)!!o->invert << (8 + out)) | ((uint32_t)!!o->level << (16 + out));
++    if ((r = slogic_write32(dev, SLOGIC_ANALYZER_OUT_SEL, sel)) ||
++        (r = slogic_write32(dev, SLOGIC_ANALYZER_OUT_CTRL, ctrl & ~(1u << out))))
++        return r;
++    if (o->enable)
++        return slogic_write32(dev, SLOGIC_ANALYZER_OUT_CTRL, ctrl | (1u << out));
++    return SLOGIC_OK;
++}
++
++int slogic_output_timing(struct slogic_dev *dev, uint32_t width, uint32_t delay, uint32_t period, uint32_t high)
++{
++    int r;
++    if (!dev || slogic_output_count(&dev->info) == 0 || width > 0xff || delay > 0xffffff ||
++        !period || period > 0x1000000 || high > period)
++        return SLOGIC_ERR_ARG;
++    if ((r = slogic_write32(dev, SLOGIC_ANALYZER_OUT_PULSE, delay | width << 24)) ||
++        (r = slogic_write32(dev, SLOGIC_ANALYZER_OUT_HIGH,  high)) ||
++        (r = slogic_write32(dev, SLOGIC_ANALYZER_OUT_LOW,   period - high)))
++        return r;
++    return SLOGIC_OK;
++}
++
++int slogic_output_levels(struct slogic_dev *dev, uint32_t *levels)
++{
++    if (!dev || !levels || slogic_output_count(&dev->info) == 0)
++        return SLOGIC_ERR_ARG;
++    return slogic_read32(dev, SLOGIC_ANALYZER_OUT_LEVELS, levels);
++}
++
++int slogic_outputs_off(struct slogic_dev *dev)
++{
++    uint32_t ctrl;
++    int r;
++    if (!dev || slogic_output_count(&dev->info) == 0)
++        return SLOGIC_ERR_ARG;
++    if ((r = slogic_read32(dev, SLOGIC_ANALYZER_OUT_CTRL, &ctrl)))
++        return r;
++    return slogic_write32(dev, SLOGIC_ANALYZER_OUT_CTRL, ctrl & ~0xffu);
++}
++
 +/* Data */
 +/*------*/
 +
@@ -1001,10 +1195,10 @@ index 00000000..71f9be3a
 +}
 diff --git a/src/hardware/litex-slogic/libslogic16u3/slogic.h b/src/hardware/litex-slogic/libslogic16u3/slogic.h
 new file mode 100644
-index 00000000..08d4b55d
+index 00000000..56419f8f
 --- /dev/null
 +++ b/src/hardware/litex-slogic/libslogic16u3/slogic.h
-@@ -0,0 +1,206 @@
+@@ -0,0 +1,251 @@
 +/* SPDX-License-Identifier: BSD-2-Clause
 + *
 + * libslogic16u3: SLogic16U3 (LiteX gateware) host library.
@@ -1071,6 +1265,8 @@ index 00000000..08d4b55d
 +    unsigned ratio;            /* Samples per sample clock cycle (8). */
 +    uint64_t base_rate;        /* Base samplerate (Hz): samplerates are base_rate/divider. */
 +    unsigned fifo_words;       /* Capture FIFO (64-bit words). */
++    unsigned naux;             /* AUX IOs (outputs 0..naux-1, gateware >= 0.3). */
++    uint16_t output_channels;  /* Output channels (mask, outputs naux.. in ascending order). */
 +    char     ident[256];       /* SoC identifier (with the build date). */
 +    char     transport[16];    /* "usb", "sim". */
 +    char     serial[64];       /* USB serial number. */
@@ -1174,6 +1370,49 @@ index 00000000..08d4b55d
 +#define SLOGIC_GENERATOR_TEXT "SLogic16U3 LiteX pattern generator\r\n"
 +uint16_t slogic_generator_sample(uint64_t t);
 +
++/* Outputs (gateware 0.3) */
++/*-------------------------*/
++
++/* Tristate outputs (0: tristate until enabled): AUX0/AUX1 (JST SH connector UART pins, 3.3V), then the
++ * output channels of the build (--outputs: ~1.2-1.5V at the connector through the input dividers). The
++ * sources are evaluated on the sample clock (100MHz: 10ns), with fixed latencies (doc/GATEWARE.md). */
++#define SLOGIC_OUT_GPIO       0 /* Level (struct slogic_output.level). */
++#define SLOGIC_OUT_TRIGGER    1 /* Pulse (width cycles) delay cycles after the hardware trigger. */
++#define SLOGIC_OUT_ARMED      2 /* High while waiting for the trigger. */
++#define SLOGIC_OUT_CAPTURE    3 /* High while capturing. */
++#define SLOGIC_OUT_PERIODIC   4 /* High `high` cycles every `period` cycles (restarted high on capture start). */
++#define SLOGIC_OUT_GENERATOR  8 /* + k: pattern generator channel k (0-7, cycle rate). */
++
++/* Gateware latencies (sample clock cycles, pads excluded, test/test_output.py): trigger sample cycle ->
++ * trigger pulse (delay 0), generator cycle -> output. */
++#define SLOGIC_OUT_TRIGGER_LATENCY   8
++#define SLOGIC_OUT_GENERATOR_LATENCY 1
++#define SLOGIC_OUT_PERIODIC_LATENCY  3 /* Capture start (sample 0 cycle) -> first periodic high cycle. */
++
++struct slogic_output {
++    int      enable;           /* Drive the pad (0: tristate). */
++    unsigned source;           /* SLOGIC_OUT_*. */
++    int      invert;
++    int      level;            /* SLOGIC_OUT_GPIO level. */
++};
++
++unsigned slogic_output_count(const struct slogic_info *info);
++/* Output name ("AUX0", "CH15") / index from a name (< 0: not an output), channel (< 0: AUX IO). */
++int slogic_output_name(const struct slogic_info *info, unsigned out, char *name, size_t size);
++int slogic_output_find(const struct slogic_info *info, const char *name);
++int slogic_output_channel(const struct slogic_info *info, unsigned out);
++/* Source from/to a name: gpio, trigger, armed, capture, periodic, gen0-gen7. */
++int slogic_output_source_parse(const char *s, unsigned *source);
++const char *slogic_output_source_name(unsigned source, char *buf, size_t size);
++
++int slogic_output_set(struct slogic_dev *dev, unsigned out, const struct slogic_output *o);
++int slogic_output_get(struct slogic_dev *dev, unsigned out, struct slogic_output *o);
++/* Shared timings (sample clock cycles, write-only in the gateware): trigger pulse width (<= 255) and
++ * delay (< 2^24), periodic period (1 - 2^24) and high time (<= period). */
++int slogic_output_timing(struct slogic_dev *dev, uint32_t width, uint32_t delay, uint32_t period, uint32_t high);
++int slogic_output_levels(struct slogic_dev *dev, uint32_t *levels); /* Pad levels (bit n: output n). */
++int slogic_outputs_off(struct slogic_dev *dev);                       /* All tristate. */
++
 +/* Flash (configuration SPI Flash, remote update) */
 +/*-----------------------------------------------*/
 +
@@ -1213,10 +1452,10 @@ index 00000000..08d4b55d
 +#endif /* SLOGIC_H */
 diff --git a/src/hardware/litex-slogic/libslogic16u3/slogic_internal.h b/src/hardware/litex-slogic/libslogic16u3/slogic_internal.h
 new file mode 100644
-index 00000000..1d4749d9
+index 00000000..35c8571e
 --- /dev/null
 +++ b/src/hardware/litex-slogic/libslogic16u3/slogic_internal.h
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,63 @@
 +/* SPDX-License-Identifier: BSD-2-Clause
 + *
 + * libslogic16u3 internals: transports (USB, simulated device).
@@ -1245,6 +1484,9 @@ index 00000000..1d4749d9
 +    int  (*stream_start)(void *ctx);
 +    int  (*stream_read)(void *ctx, const uint8_t **data, size_t *size, int *last, int timeout_ms);
 +    int  (*stream_stop)(void *ctx);
++    /* Optional: data received by the pending buffer (not complete), ending the stream: for a stream that
++     * ended without a short buffer (capture done with all its data sent in full packets). */
++    int  (*stream_drain)(void *ctx, const uint8_t **data, size_t *size);
 +    void (*close)(void *ctx);
 +    /* Info. */
 +    void (*get_info)(void *ctx, struct slogic_info *info);
@@ -1258,6 +1500,7 @@ index 00000000..1d4749d9
 +    struct slogic_config config;
 +    int      capturing;
 +    int      ended;
++    int      idle_done;     /* Reads without data with the capture done (stream_drain). */
 +    uint64_t bytes;
 +    uint64_t bytes_limit;   /* Packed bytes of the capture (limit), 0: continuous/not known yet. */
 +    uint64_t samples_limit; /* Samples of the stream (with bytes_limit). */
@@ -1278,10 +1521,10 @@ index 00000000..1d4749d9
 +#endif /* SLOGIC_INTERNAL_H */
 diff --git a/src/hardware/litex-slogic/libslogic16u3/slogic_regs.h b/src/hardware/litex-slogic/libslogic16u3/slogic_regs.h
 new file mode 100644
-index 00000000..60cc40dc
+index 00000000..ef776e33
 --- /dev/null
 +++ b/src/hardware/litex-slogic/libslogic16u3/slogic_regs.h
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,121 @@
 +/* SPDX-License-Identifier: BSD-2-Clause
 + *
 + * SLogic16U3 gateware registers (fixed CSR map, slogic_16u3.py csr_map, checked against the generated
@@ -1336,6 +1579,13 @@ index 00000000..60cc40dc
 +#define SLOGIC_ANALYZER_TRIGGER_EDGE (SLOGIC_ANALYZER_BASE + 0x38) /* rising[15:0], falling[31:16]. */
 +#define SLOGIC_ANALYZER_PRETRIGGER   (SLOGIC_ANALYZER_BASE + 0x3c) /* 64-bit words. */
 +#define SLOGIC_ANALYZER_TRIGGER_COUNT (SLOGIC_ANALYZER_BASE + 0x40) /* 64-bit. */
++#define SLOGIC_ANALYZER_OUT_CONFIG   (SLOGIC_ANALYZER_BASE + 0x48) /* channels[15:0], naux[19:16]. */
++#define SLOGIC_ANALYZER_OUT_CTRL     (SLOGIC_ANALYZER_BASE + 0x4c) /* oe[7:0], invert[15:8], gpio[23:16]. */
++#define SLOGIC_ANALYZER_OUT_SEL      (SLOGIC_ANALYZER_BASE + 0x50) /* 4 bits per output. */
++#define SLOGIC_ANALYZER_OUT_PULSE    (SLOGIC_ANALYZER_BASE + 0x54) /* delay[23:0], width[31:24] (write-only). */
++#define SLOGIC_ANALYZER_OUT_HIGH     (SLOGIC_ANALYZER_BASE + 0x58) /* Periodic high cycles (write-only). */
++#define SLOGIC_ANALYZER_OUT_LOW      (SLOGIC_ANALYZER_BASE + 0x5c) /* Periodic low cycles (write-only). */
++#define SLOGIC_ANALYZER_OUT_LEVELS   (SLOGIC_ANALYZER_BASE + 0x60)
 +
 +#define SLOGIC_MAGIC                 0x534c4f47 /* "SLOG". */
 +
@@ -1363,6 +1613,10 @@ index 00000000..60cc40dc
 +
 +#define SLOGIC_TRIGGER_ENABLE        (1 << 0)
 +#define SLOGIC_PRETRIGGER_MARGIN     64 /* FIFO words (gateware/analyzer.py). */
++
++#define SLOGIC_OUT_CONFIG_CHANNELS(c) ((c) & 0xffff)
++#define SLOGIC_OUT_CONFIG_NAUX(c)    (((c) >> 16) & 0xf)
++#define SLOGIC_OUT_MAX               8 /* gateware/output.py OUTPUT_MAX. */
 +
 +/* Flash */
 +/*-------*/
@@ -1394,14 +1648,14 @@ index 00000000..60cc40dc
 +#endif /* SLOGIC_REGS_H */
 diff --git a/src/hardware/litex-slogic/libslogic16u3/slogic_sim.c b/src/hardware/litex-slogic/libslogic16u3/slogic_sim.c
 new file mode 100644
-index 00000000..9b7b0660
+index 00000000..c81873aa
 --- /dev/null
 +++ b/src/hardware/litex-slogic/libslogic16u3/slogic_sim.c
-@@ -0,0 +1,591 @@
+@@ -0,0 +1,699 @@
 +/* SPDX-License-Identifier: BSD-2-Clause
 + *
 + * libslogic16u3: simulated device (software model of the gateware), for tests and development without
-+ * hardware: "sim[:rate=<bytes/s>][,pins=<clk><cs_n><mosi><miso>][,fast]".
++ * hardware: "sim[:rate=<bytes/s>][,pins=<clk><cs_n><mosi><miso>][,fast][,outputs=<mask>][,loop=<out>:<ch>]".
 + *
 + * - Registers: Analyzer (info, control, status, counters), Flash, identifier, USB3 PHY status.
 + * - Capture stream: counter test pattern (sample i = i*divider, as the gateware), pattern generator
@@ -1412,6 +1666,9 @@ index 00000000..9b7b0660
 + *   (overflow when the capture needs more, after the FIFO).
 + * - Hardware trigger (as the gateware): nothing streamed until the trigger, then the stream starts at
 + *   word max(0, W - pretrigger) (W: word of the trigger sample), limit counted from the trigger cycle.
++ * - Outputs (as the gateware, gateware latencies, pads not modeled): AUX0/AUX1 and the output channels
++ *   (outputs=<hex channels mask>, default none), captured on their channel when enabled. loop=<out>:<ch>:
++ *   output <out> wired to channel <ch> (loopback tests).
 + * - Flash: 16MB SPI Flash (W25Q128-like: JEDEC ID ef 40 18) on hidden pads (pins), golden image area
 + *   (0x800000-) filled with 0xa5.
 + *
@@ -1463,6 +1720,10 @@ index 00000000..9b7b0660
 +    uint64_t search;      /* Next sample searched for the trigger. */
 +    uint64_t trigger_count;
 +    uint64_t end;         /* Capture end (samples, 0: none). */
++    /* Outputs. */
++    uint16_t out_channels;
++    uint32_t out_ctrl, out_sel, out_pulse, out_high, out_low;
++    int      loop_out, loop_ch; /* Loopback wire (-1: none). */
 +    /* Stream. */
 +    int      streaming, ended, overflow_after_words;
 +    uint64_t sample;      /* Next captured sample index. */
@@ -1605,7 +1866,82 @@ index 00000000..9b7b0660
 +    return 1;     /* Stop/idle. */
 +}
 +
++#define SIM_NAUX 2
++
++static int sim_noutputs(const struct sim *s)
++{
++    int n = SIM_NAUX;
++    for (int c = 0; c < 16; c++)
++        n += (s->out_channels >> c) & 1;
++    return n;
++}
++
++static int sim_output_channel(const struct sim *s, int out)
++{
++    int k = out - SIM_NAUX;
++    for (int c = 0; c < 16 && k >= 0; c++)
++        if ((s->out_channels >> c) & 1) {
++            if (!k)
++                return c;
++            k--;
++        }
++    return -1;
++}
++
++/* Output n level at sample clock cycle c of the capture (gateware/output.py, latencies of
++ * test/test_output.py). */
++static int sim_output_value(const struct sim *s, int n, uint64_t c)
++{
++    unsigned src = (s->out_sel >> (4*n)) & 0xf;
++    int v = 0;
++    int triggered = !!(s->status & SLOGIC_STATUS_TRIGGERED);
++    uint64_t tcyc = s->trigger_count*(s->divider ? s->divider : 1)/SIM_RATIO;
++    switch (src) {
++    case SLOGIC_OUT_GPIO:    v = (s->out_ctrl >> (16 + n)) & 1; break;
++    case SLOGIC_OUT_TRIGGER: {
++        uint64_t t0 = tcyc + SLOGIC_OUT_TRIGGER_LATENCY + (s->out_pulse & 0xffffff);
++        v = triggered && c >= t0 && c < t0 + (s->out_pulse >> 24);
++        break;
++    }
++    case SLOGIC_OUT_ARMED:   v = (s->trigger & SLOGIC_TRIGGER_ENABLE) && (!triggered || c < tcyc + SLOGIC_OUT_TRIGGER_LATENCY); break;
++    case SLOGIC_OUT_CAPTURE: v = 1; break;
++    case SLOGIC_OUT_PERIODIC: {
++        uint64_t period = (uint64_t)s->out_high + s->out_low;
++        v = c >= SLOGIC_OUT_PERIODIC_LATENCY && s->out_high &&
++            (!s->out_low || ((c - SLOGIC_OUT_PERIODIC_LATENCY) % period) < s->out_high);
++        break;
++    }
++    default:
++        if (src >= SLOGIC_OUT_GENERATOR && src < SLOGIC_OUT_GENERATOR + 8) {
++            uint64_t g = c >= SLOGIC_OUT_GENERATOR_LATENCY ? c - SLOGIC_OUT_GENERATOR_LATENCY : 0;
++            v = (slogic_generator_sample(8*g) >> (src - SLOGIC_OUT_GENERATOR)) & 1;
++        }
++        break;
++    }
++    return v ^ ((s->out_ctrl >> (8 + n)) & 1);
++}
++
++static uint16_t sim_input(const struct sim *s, uint64_t i);
++
 +static uint16_t sim_sample(const struct sim *s, uint64_t i)
++{
++    uint16_t v = sim_input(s, i);
++    uint64_t c = i*(s->divider ? s->divider : 1)/SIM_RATIO;
++    /* Enabled outputs: on their channel (readback) and on the loopback channel. */
++    for (int n = 0; n < sim_noutputs(s); n++) {
++        if (!((s->out_ctrl >> n) & 1))
++            continue;
++        int ch  = sim_output_channel(s, n);
++        int val = sim_output_value(s, n, c);
++        if (ch >= 0)
++            v = (uint16_t)((v & ~(1u << ch)) | (val << ch));
++        if (n == s->loop_out && s->loop_ch >= 0)
++            v = (uint16_t)((v & ~(1u << s->loop_ch)) | (val << s->loop_ch));
++    }
++    return v;
++}
++
++static uint16_t sim_input(const struct sim *s, uint64_t i)
 +{
 +    uint64_t t = i*(s->divider ? s->divider : 1); /* Base sample index. */
 +    if (((s->control >> 8) & 3) == SLOGIC_PATTERN_COUNTER)
@@ -1769,7 +2105,7 @@ index 00000000..9b7b0660
 +    }
 +    switch (addr) {
 +    case SLOGIC_ANALYZER_MAGIC:     return SLOGIC_MAGIC;
-+    case SLOGIC_ANALYZER_VERSION:   return 0x00000002;
++    case SLOGIC_ANALYZER_VERSION:   return 0x00000003;
 +    case SLOGIC_ANALYZER_CONFIG:    return 16 | SIM_RATIO << 8 | (SIM_FIFO_WORDS/64) << 16;
 +    case SLOGIC_ANALYZER_BASE_RATE: return (uint32_t)SIM_BASE_RATE;
 +    case SLOGIC_ANALYZER_CONTROL:   return s->control;
@@ -1786,6 +2122,21 @@ index 00000000..9b7b0660
 +    case SLOGIC_ANALYZER_PRETRIGGER:    return s->pretrigger;
 +    case SLOGIC_ANALYZER_TRIGGER_COUNT:     return (uint32_t)(s->trigger_count >> 32);
 +    case SLOGIC_ANALYZER_TRIGGER_COUNT + 4: return (uint32_t)s->trigger_count;
++    case SLOGIC_ANALYZER_OUT_CONFIG: return s->out_channels | SIM_NAUX << 16;
++    case SLOGIC_ANALYZER_OUT_CTRL:   return s->out_ctrl;
++    case SLOGIC_ANALYZER_OUT_SEL:    return s->out_sel;
++    case SLOGIC_ANALYZER_OUT_LEVELS: {
++        /* Pad levels now: enabled outputs (capture time base), others: input (AUX: pulled low). */
++        uint64_t c = (uint64_t)((slogic_time() - s->t_start)*SIM_SAMPLE_CLK);
++        uint32_t l = 0;
++        for (int n = 0; n < sim_noutputs(s); n++) {
++            int ch = sim_output_channel(s, n);
++            int v  = ((s->out_ctrl >> n) & 1) ? sim_output_value(s, n, c) :
++                     ch >= 0 ? (sim_input(s, c*SIM_RATIO/(s->divider ? s->divider : 1)) >> ch) & 1 : 0;
++            l |= (uint32_t)v << n;
++        }
++        return l;
++    }
 +    case SLOGIC_FLASH_CONTROL:      return s->flash_control;
 +    case SLOGIC_FLASH_DIVIDER:      return s->flash_divider;
 +    case SLOGIC_FLASH_XFER:         return s->flash_xfer;
@@ -1819,6 +2170,11 @@ index 00000000..9b7b0660
 +    case SLOGIC_ANALYZER_TRIGGER_LEVEL: s->trigger_level = val; break;
 +    case SLOGIC_ANALYZER_TRIGGER_EDGE:  s->trigger_edge = val; break;
 +    case SLOGIC_ANALYZER_PRETRIGGER:    s->pretrigger = val & 0xffff; break;
++    case SLOGIC_ANALYZER_OUT_CTRL:   s->out_ctrl   = val & 0xffffff; break;
++    case SLOGIC_ANALYZER_OUT_SEL:    s->out_sel    = val; break;
++    case SLOGIC_ANALYZER_OUT_PULSE:  s->out_pulse  = val; break;
++    case SLOGIC_ANALYZER_OUT_HIGH:   s->out_high   = val & 0xffffff; break;
++    case SLOGIC_ANALYZER_OUT_LOW:    s->out_low    = val & 0xffffff; break;
 +    case SLOGIC_ANALYZER_LIMIT:     s->limit = (s->limit & 0xffffffffULL) | (uint64_t)val << 32; break;
 +    case SLOGIC_ANALYZER_LIMIT + 4: s->limit = (s->limit & ~0xffffffffULL) | val; break;
 +    case SLOGIC_FLASH_CONTROL:
@@ -1973,6 +2329,12 @@ index 00000000..9b7b0660
 +    if ((p = strstr(args, "rate=")))
 +        s->rate = atof(p + 5);
 +    s->realtime = !strstr(args, "fast");
++    s->loop_out   = -1;
++    s->loop_ch    = -1;
++    if ((p = strstr(args, "outputs=")))
++        s->out_channels = (uint16_t)strtoul(p + 8, NULL, 16);
++    if ((p = strstr(args, "loop=")))
++        sscanf(p + 5, "%d:%d", &s->loop_out, &s->loop_ch);
 +    if ((p = strstr(args, "pins=")) && strlen(p + 5) >= 4)
 +        for (int i = 0; i < 4; i++)
 +            s->pins[i] = (unsigned)(p[5 + i] - '0') % SLOGIC_FLASH_NPADS;
@@ -1991,10 +2353,10 @@ index 00000000..9b7b0660
 +}
 diff --git a/src/hardware/litex-slogic/libslogic16u3/slogic_usb.c b/src/hardware/litex-slogic/libslogic16u3/slogic_usb.c
 new file mode 100644
-index 00000000..f4102c30
+index 00000000..dbc13fc8
 --- /dev/null
 +++ b/src/hardware/litex-slogic/libslogic16u3/slogic_usb.c
-@@ -0,0 +1,347 @@
+@@ -0,0 +1,428 @@
 +/* SPDX-License-Identifier: BSD-2-Clause
 + *
 + * libslogic16u3: USB3 transport (libusb-1.0).
@@ -2014,6 +2376,10 @@ index 00000000..f4102c30
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
++#ifdef __linux__
++#include <fcntl.h>
++#include <unistd.h>
++#endif
 +
 +#include <libusb.h>
 +
@@ -2060,6 +2426,8 @@ index 00000000..f4102c30
 +    int                    head;    /* Next transfer to return. */
 +    int                    pending; /* Transfer returned by the last read (resubmitted next). */
 +    int                    ended;
++    int                    dirty;   /* Stale data possible in the device (stream not read to its end). */
++    int                    qos_fd;  /* CPU latency request held while streaming (-1: none). */
 +};
 +
 +/* Bus */
@@ -2130,12 +2498,38 @@ index 00000000..f4102c30
 +    return libusb_submit_transfer(x->transfer) ? SLOGIC_ERR_IO : SLOGIC_OK;
 +}
 +
-+static int slogic_usb_stream_stop(void *ctx)
++/* CPU latency request (Linux PM QoS) held while streaming: on an idle host the CPU package goes to deep
++ * idle states and some xHCIs (Intel 100 Series) then leave the Bulk IN endpoint without service for up
++ * to ~1ms (USB 3.2 8.5.6.5: default Best Effort Latency Tolerance), more than the gateware buffers hold
++ * at some rates (device FIFO overflow). Best effort: /dev/cpu_dma_latency is root only without the udev
++ * rule (software/udev). SLOGIC_NO_CPU_LATENCY=1 in the environment disables the request. */
++static void slogic_usb_qos(struct slogic_usb *u, int enable)
 +{
-+    struct slogic_usb *u = ctx;
++#ifdef __linux__
++    if (enable && u->qos_fd < 0 && !getenv("SLOGIC_NO_CPU_LATENCY")) {
++        int32_t us = 20;
++        u->qos_fd = open("/dev/cpu_dma_latency", O_WRONLY | O_CLOEXEC);
++        if (u->qos_fd >= 0 && write(u->qos_fd, &us, sizeof(us)) != sizeof(us)) {
++            close(u->qos_fd);
++            u->qos_fd = -1;
++    u->dirty  = 1; /* Capture of a previous session (ex: aborted). */
++        }
++    } else if (!enable && u->qos_fd >= 0) {
++        close(u->qos_fd); /* Request dropped. */
++        u->qos_fd = -1;
++    }
++#else
++    (void)u;
++    (void)enable;
++#endif
++}
 +
-+    if (!u->streaming)
-+        return SLOGIC_OK;
++/* Pending transfers cancelled. Also done at the end of a stream, before the next control transfer: the
++ * host requests data again for the next transfer queued (answered with a NRDY), and a control transfer
++ * issued right then was seen to stall on the host (AMD xHCI: no SETUP sent, until the Bulk IN transfers
++ * are cancelled). */
++static void slogic_usb_cancel(struct slogic_usb *u)
++{
 +    for (int i = 0; i < SLOGIC_USB_XFERS; i++)
 +        if (!u->xfers[i].done)
 +            libusb_cancel_transfer(u->xfers[i].transfer);
@@ -2150,7 +2544,42 @@ index 00000000..f4102c30
 +        struct timeval tv = { 0, 10000 };
 +        libusb_handle_events_timeout_completed(u->ctx, &tv, NULL);
 +    }
++}
++
++static int slogic_usb_stream_stop(void *ctx)
++{
++    struct slogic_usb *u = ctx;
++
++    if (!u->streaming)
++        return SLOGIC_OK;
++    slogic_usb_cancel(u);
++    u->dirty    |= !u->ended;
 +    u->streaming = 0;
++    slogic_usb_qos(u, 0);
++    return SLOGIC_OK;
++}
++
++static int slogic_usb_stream_drain(void *ctx, const uint8_t **data, size_t *size)
++{
++    struct slogic_usb *u = ctx;
++    struct slogic_usb_xfer *x = &u->xfers[u->head];
++    double t0 = slogic_time();
++
++    if (!u->streaming || u->ended)
++        return SLOGIC_ERR_END;
++    /* Pending transfer cancelled: completes with the data received so far. */
++    if (!x->done)
++        libusb_cancel_transfer(x->transfer);
++    while (!x->done && slogic_time() - t0 < 1.0) {
++        struct timeval tv = { 0, 10000 };
++        libusb_handle_events_timeout_completed(u->ctx, &tv, &x->done);
++    }
++    if (!x->done || (x->status != LIBUSB_TRANSFER_CANCELLED && x->status != LIBUSB_TRANSFER_COMPLETED))
++        return SLOGIC_ERR_IO;
++    *data    = x->buf;
++    *size    = x->length;
++    u->ended = 1;
++    slogic_usb_cancel(u);
 +    return SLOGIC_OK;
 +}
 +
@@ -2170,6 +2599,15 @@ index 00000000..f4102c30
 +        }
 +        u->xfers[i].done = 1;
 +    }
++    /* Data of a capture not read to its end (aborted, stopped: the gateware only drops it on the next
++     * enable, after the transfers are submitted): read here until the endpoint has nothing to send. */
++    for (int i = 0; u->dirty && i < 64; i++) {
++        int n = 0;
++        int rc = libusb_bulk_transfer(u->handle, SLOGIC_USB_DATA_EP, u->xfers[0].buf, SLOGIC_USB_XFER_SIZE, &n, 30);
++        if (rc || n == 0)
++            break;
++    }
++    u->dirty = 0;
 +    for (int i = 0; i < SLOGIC_USB_XFERS; i++)
 +        if (slogic_usb_submit(u, i))
 +            return SLOGIC_ERR_IO;
@@ -2177,6 +2615,7 @@ index 00000000..f4102c30
 +    u->pending   = -1;
 +    u->ended     = 0;
 +    u->streaming = 1;
++    slogic_usb_qos(u, 1);
 +    return SLOGIC_OK;
 +}
 +
@@ -2211,8 +2650,10 @@ index 00000000..f4102c30
 +    *data = x->buf;
 +    *size = x->length;
 +    *last = x->length < SLOGIC_USB_XFER_SIZE;
-+    if (*last)
++    if (*last) {
 +        u->ended = 1;
++        slogic_usb_cancel(u);
++    }
 +    else
 +        u->pending = u->head;
 +    u->head = (u->head + 1) % SLOGIC_USB_XFERS;
@@ -2258,6 +2699,7 @@ index 00000000..f4102c30
 +    .stream_start = slogic_usb_stream_start,
 +    .stream_read  = slogic_usb_stream_read,
 +    .stream_stop  = slogic_usb_stream_stop,
++    .stream_drain = slogic_usb_stream_drain,
 +    .close        = slogic_usb_close,
 +    .get_info     = slogic_usb_get_info,
 +};
@@ -2289,6 +2731,7 @@ index 00000000..f4102c30
 +    u = calloc(1, sizeof(*u));
 +    if (!u)
 +        return SLOGIC_ERR_NOMEM;
++    u->qos_fd = -1;
 +    if (libusb_init(&u->ctx)) {
 +        free(u);
 +        return SLOGIC_ERR_IO;

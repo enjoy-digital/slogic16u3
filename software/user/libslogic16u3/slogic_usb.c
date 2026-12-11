@@ -17,6 +17,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __linux__
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include <libusb.h>
 
@@ -63,6 +67,8 @@ struct slogic_usb {
     int                    head;    /* Next transfer to return. */
     int                    pending; /* Transfer returned by the last read (resubmitted next). */
     int                    ended;
+    int                    dirty;   /* Stale data possible in the device (stream not read to its end). */
+    int                    qos_fd;  /* CPU latency request held while streaming (-1: none). */
 };
 
 /* Bus */
@@ -133,12 +139,38 @@ static int slogic_usb_submit(struct slogic_usb *u, int i)
     return libusb_submit_transfer(x->transfer) ? SLOGIC_ERR_IO : SLOGIC_OK;
 }
 
-static int slogic_usb_stream_stop(void *ctx)
+/* CPU latency request (Linux PM QoS) held while streaming: on an idle host the CPU package goes to deep
+ * idle states and some xHCIs (Intel 100 Series) then leave the Bulk IN endpoint without service for up
+ * to ~1ms (USB 3.2 8.5.6.5: default Best Effort Latency Tolerance), more than the gateware buffers hold
+ * at some rates (device FIFO overflow). Best effort: /dev/cpu_dma_latency is root only without the udev
+ * rule (software/udev). SLOGIC_NO_CPU_LATENCY=1 in the environment disables the request. */
+static void slogic_usb_qos(struct slogic_usb *u, int enable)
 {
-    struct slogic_usb *u = ctx;
+#ifdef __linux__
+    if (enable && u->qos_fd < 0 && !getenv("SLOGIC_NO_CPU_LATENCY")) {
+        int32_t us = 20;
+        u->qos_fd = open("/dev/cpu_dma_latency", O_WRONLY | O_CLOEXEC);
+        if (u->qos_fd >= 0 && write(u->qos_fd, &us, sizeof(us)) != sizeof(us)) {
+            close(u->qos_fd);
+            u->qos_fd = -1;
+    u->dirty  = 1; /* Capture of a previous session (ex: aborted). */
+        }
+    } else if (!enable && u->qos_fd >= 0) {
+        close(u->qos_fd); /* Request dropped. */
+        u->qos_fd = -1;
+    }
+#else
+    (void)u;
+    (void)enable;
+#endif
+}
 
-    if (!u->streaming)
-        return SLOGIC_OK;
+/* Pending transfers cancelled. Also done at the end of a stream, before the next control transfer: the
+ * host requests data again for the next transfer queued (answered with a NRDY), and a control transfer
+ * issued right then was seen to stall on the host (AMD xHCI: no SETUP sent, until the Bulk IN transfers
+ * are cancelled). */
+static void slogic_usb_cancel(struct slogic_usb *u)
+{
     for (int i = 0; i < SLOGIC_USB_XFERS; i++)
         if (!u->xfers[i].done)
             libusb_cancel_transfer(u->xfers[i].transfer);
@@ -153,7 +185,42 @@ static int slogic_usb_stream_stop(void *ctx)
         struct timeval tv = { 0, 10000 };
         libusb_handle_events_timeout_completed(u->ctx, &tv, NULL);
     }
+}
+
+static int slogic_usb_stream_stop(void *ctx)
+{
+    struct slogic_usb *u = ctx;
+
+    if (!u->streaming)
+        return SLOGIC_OK;
+    slogic_usb_cancel(u);
+    u->dirty    |= !u->ended;
     u->streaming = 0;
+    slogic_usb_qos(u, 0);
+    return SLOGIC_OK;
+}
+
+static int slogic_usb_stream_drain(void *ctx, const uint8_t **data, size_t *size)
+{
+    struct slogic_usb *u = ctx;
+    struct slogic_usb_xfer *x = &u->xfers[u->head];
+    double t0 = slogic_time();
+
+    if (!u->streaming || u->ended)
+        return SLOGIC_ERR_END;
+    /* Pending transfer cancelled: completes with the data received so far. */
+    if (!x->done)
+        libusb_cancel_transfer(x->transfer);
+    while (!x->done && slogic_time() - t0 < 1.0) {
+        struct timeval tv = { 0, 10000 };
+        libusb_handle_events_timeout_completed(u->ctx, &tv, &x->done);
+    }
+    if (!x->done || (x->status != LIBUSB_TRANSFER_CANCELLED && x->status != LIBUSB_TRANSFER_COMPLETED))
+        return SLOGIC_ERR_IO;
+    *data    = x->buf;
+    *size    = x->length;
+    u->ended = 1;
+    slogic_usb_cancel(u);
     return SLOGIC_OK;
 }
 
@@ -173,6 +240,15 @@ static int slogic_usb_stream_start(void *ctx)
         }
         u->xfers[i].done = 1;
     }
+    /* Data of a capture not read to its end (aborted, stopped: the gateware only drops it on the next
+     * enable, after the transfers are submitted): read here until the endpoint has nothing to send. */
+    for (int i = 0; u->dirty && i < 64; i++) {
+        int n = 0;
+        int rc = libusb_bulk_transfer(u->handle, SLOGIC_USB_DATA_EP, u->xfers[0].buf, SLOGIC_USB_XFER_SIZE, &n, 30);
+        if (rc || n == 0)
+            break;
+    }
+    u->dirty = 0;
     for (int i = 0; i < SLOGIC_USB_XFERS; i++)
         if (slogic_usb_submit(u, i))
             return SLOGIC_ERR_IO;
@@ -180,6 +256,7 @@ static int slogic_usb_stream_start(void *ctx)
     u->pending   = -1;
     u->ended     = 0;
     u->streaming = 1;
+    slogic_usb_qos(u, 1);
     return SLOGIC_OK;
 }
 
@@ -214,8 +291,10 @@ static int slogic_usb_stream_read(void *ctx, const uint8_t **data, size_t *size,
     *data = x->buf;
     *size = x->length;
     *last = x->length < SLOGIC_USB_XFER_SIZE;
-    if (*last)
+    if (*last) {
         u->ended = 1;
+        slogic_usb_cancel(u);
+    }
     else
         u->pending = u->head;
     u->head = (u->head + 1) % SLOGIC_USB_XFERS;
@@ -261,6 +340,7 @@ static const struct slogic_transport slogic_usb_transport = {
     .stream_start = slogic_usb_stream_start,
     .stream_read  = slogic_usb_stream_read,
     .stream_stop  = slogic_usb_stream_stop,
+    .stream_drain = slogic_usb_stream_drain,
     .close        = slogic_usb_close,
     .get_info     = slogic_usb_get_info,
 };
@@ -292,6 +372,7 @@ int slogic_usb_open(const char *args, struct slogic_dev *dev)
     u = calloc(1, sizeof(*u));
     if (!u)
         return SLOGIC_ERR_NOMEM;
+    u->qos_fd = -1;
     if (libusb_init(&u->ctx)) {
         free(u);
         return SLOGIC_ERR_IO;
