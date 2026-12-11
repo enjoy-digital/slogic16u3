@@ -67,6 +67,7 @@ struct slogic_usb {
     int                    head;    /* Next transfer to return. */
     int                    pending; /* Transfer returned by the last read (resubmitted next). */
     int                    ended;
+    int                    dirty;   /* Stale data possible in the device (stream not read to its end). */
     int                    qos_fd;  /* CPU latency request held while streaming (-1: none). */
 };
 
@@ -152,6 +153,7 @@ static void slogic_usb_qos(struct slogic_usb *u, int enable)
         if (u->qos_fd >= 0 && write(u->qos_fd, &us, sizeof(us)) != sizeof(us)) {
             close(u->qos_fd);
             u->qos_fd = -1;
+    u->dirty  = 1; /* Capture of a previous session (ex: aborted). */
         }
     } else if (!enable && u->qos_fd >= 0) {
         close(u->qos_fd); /* Request dropped. */
@@ -183,6 +185,7 @@ static int slogic_usb_stream_stop(void *ctx)
         struct timeval tv = { 0, 10000 };
         libusb_handle_events_timeout_completed(u->ctx, &tv, NULL);
     }
+    u->dirty    |= !u->ended;
     u->streaming = 0;
     slogic_usb_qos(u, 0);
     return SLOGIC_OK;
@@ -227,6 +230,15 @@ static int slogic_usb_stream_start(void *ctx)
         }
         u->xfers[i].done = 1;
     }
+    /* Data of a capture not read to its end (aborted, stopped: the gateware only drops it on the next
+     * enable, after the transfers are submitted): read here until the endpoint has nothing to send. */
+    for (int i = 0; u->dirty && i < 64; i++) {
+        int n = 0;
+        int rc = libusb_bulk_transfer(u->handle, SLOGIC_USB_DATA_EP, u->xfers[0].buf, SLOGIC_USB_XFER_SIZE, &n, 30);
+        if (rc || n == 0)
+            break;
+    }
+    u->dirty = 0;
     for (int i = 0; i < SLOGIC_USB_XFERS; i++)
         if (slogic_usb_submit(u, i))
             return SLOGIC_ERR_IO;
