@@ -389,6 +389,7 @@ int slogic_capture_start(struct slogic_dev *dev, const struct slogic_config *con
     dev->bytes         = 0;
     dev->ended         = 0;
     dev->trig_known    = 0;
+    dev->idle_done     = 0;
     dev->trig_sample   = 0;
     dev->trig_offset   = 0;
     dev->samples_limit = config->trigger_enable ? 0 : config->limit;
@@ -432,6 +433,44 @@ int slogic_capture_start(struct slogic_dev *dev, const struct slogic_config *con
     return SLOGIC_OK;
 }
 
+/* Next buffer of the stream. The gateware ends the stream with a short packet, but a capture whose data
+ * ends on a packet boundary (multiple of 1024 bytes) leaves the host transfer pending: when no buffer
+ * completes while the capture is done, the data received by the pending buffer is collected. */
+static int slogic_stream_read(struct slogic_dev *dev, const uint8_t **data, size_t *size, int *last, int timeout_ms)
+{
+    const int slice_ms = 200;
+    double t0 = slogic_time();
+
+    if (!dev->t->stream_drain)
+        return dev->t->stream_read(dev->ctx, data, size, last, timeout_ms);
+    for (;;) {
+        int remaining = timeout_ms < 0 ? slice_ms : timeout_ms - (int)((slogic_time() - t0)*1e3);
+        uint32_t status;
+        int r;
+        if (remaining < 0)
+            remaining = 0;
+        r = dev->t->stream_read(dev->ctx, data, size, last, remaining < slice_ms ? remaining : slice_ms);
+        if (r != SLOGIC_ERR_TIMEOUT) {
+            dev->idle_done = 0;
+            return r;
+        }
+        if (!slogic_read32(dev, SLOGIC_ANALYZER_STATUS, &status) && (status & SLOGIC_STATUS_DONE)) {
+            /* Done and no data for two slices: the device buffers (32KB) are empty. */
+            if (++dev->idle_done >= 2) {
+                dev->idle_done = 0;
+                if ((r = dev->t->stream_drain(dev->ctx, data, size)))
+                    return r;
+                *last = 1;
+                return SLOGIC_OK;
+            }
+        } else {
+            dev->idle_done = 0;
+        }
+        if (timeout_ms >= 0 && (slogic_time() - t0)*1e3 >= timeout_ms)
+            return SLOGIC_ERR_TIMEOUT;
+    }
+}
+
 int slogic_capture_read(struct slogic_dev *dev, const uint8_t **data, size_t *size, int timeout_ms)
 {
     int last = 0;
@@ -441,7 +480,7 @@ int slogic_capture_read(struct slogic_dev *dev, const uint8_t **data, size_t *si
         return SLOGIC_ERR_ARG;
     if (!dev->capturing || dev->ended)
         return SLOGIC_ERR_END;
-    r = dev->t->stream_read(dev->ctx, data, size, &last, timeout_ms);
+    r = slogic_stream_read(dev, data, size, &last, timeout_ms);
     if (r)
         return r;
     if (dev->config.trigger_enable && !dev->trig_known && (*size || last)) {

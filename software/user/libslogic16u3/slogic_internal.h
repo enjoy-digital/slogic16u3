@@ -26,6 +26,9 @@ struct slogic_transport {
     int  (*stream_start)(void *ctx);
     int  (*stream_read)(void *ctx, const uint8_t **data, size_t *size, int *last, int timeout_ms);
     int  (*stream_stop)(void *ctx);
+    /* Optional: data received by the pending buffer (not complete), ending the stream: for a stream that
+     * ended without a short buffer (capture done with all its data sent in full packets). */
+    int  (*stream_drain)(void *ctx, const uint8_t **data, size_t *size);
     void (*close)(void *ctx);
     /* Info. */
     void (*get_info)(void *ctx, struct slogic_info *info);
@@ -39,6 +42,7 @@ struct slogic_dev {
     struct slogic_config config;
     int      capturing;
     int      ended;
+    int      idle_done;     /* Reads without data with the capture done (stream_drain). */
     uint64_t bytes;
     uint64_t bytes_limit;   /* Packed bytes of the capture (limit), 0: continuous/not known yet. */
     uint64_t samples_limit; /* Samples of the stream (with bytes_limit). */

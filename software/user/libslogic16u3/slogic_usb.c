@@ -188,6 +188,29 @@ static int slogic_usb_stream_stop(void *ctx)
     return SLOGIC_OK;
 }
 
+static int slogic_usb_stream_drain(void *ctx, const uint8_t **data, size_t *size)
+{
+    struct slogic_usb *u = ctx;
+    struct slogic_usb_xfer *x = &u->xfers[u->head];
+    double t0 = slogic_time();
+
+    if (!u->streaming || u->ended)
+        return SLOGIC_ERR_END;
+    /* Pending transfer cancelled: completes with the data received so far. */
+    if (!x->done)
+        libusb_cancel_transfer(x->transfer);
+    while (!x->done && slogic_time() - t0 < 1.0) {
+        struct timeval tv = { 0, 10000 };
+        libusb_handle_events_timeout_completed(u->ctx, &tv, &x->done);
+    }
+    if (!x->done || (x->status != LIBUSB_TRANSFER_CANCELLED && x->status != LIBUSB_TRANSFER_COMPLETED))
+        return SLOGIC_ERR_IO;
+    *data    = x->buf;
+    *size    = x->length;
+    u->ended = 1;
+    return SLOGIC_OK;
+}
+
 static int slogic_usb_stream_start(void *ctx)
 {
     struct slogic_usb *u = ctx;
@@ -293,6 +316,7 @@ static const struct slogic_transport slogic_usb_transport = {
     .stream_start = slogic_usb_stream_start,
     .stream_read  = slogic_usb_stream_read,
     .stream_stop  = slogic_usb_stream_stop,
+    .stream_drain = slogic_usb_stream_drain,
     .close        = slogic_usb_close,
     .get_info     = slogic_usb_get_info,
 };
