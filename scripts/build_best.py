@@ -53,7 +53,8 @@ def main():
 
     os.makedirs(os.path.dirname(os.path.abspath(args.output_dir)), exist_ok=True)
     env = dict(os.environ)
-    env.setdefault("QT_QPA_PLATFORM", "offscreen") # gw_sh (Qt) without a display.
+    if env.setdefault("QT_QPA_PLATFORM", "offscreen") == "offscreen": # gw_sh (Qt) without a display.
+        env.pop("DISPLAY", None) # No X server access (GLX errors with some X servers).
     procs = {}
     for place in args.options:
         for route in args.route_options:
