@@ -14,6 +14,8 @@
  *
  */
 
+#define _POSIX_C_SOURCE 200809L /* O_CLOEXEC (strict C standard builds: libsigrok). */
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
