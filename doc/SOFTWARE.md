@@ -54,6 +54,14 @@ slogic_output_set(dev, out, &o);                         /* Trigger out from the
 slogic_outputs_off(dev);                                  /* All tristate. */
 ```
 
+Inputs threshold (gateware 0.4): one threshold for the 16 channels, 0 to 6V at the connector in ~6.5mV steps,
+1.65V after configuration (kept until the next configuration or power cycle):
+
+```c
+if (slogic_has_threshold(&info))
+    slogic_threshold_set(dev, 0.9);                      /* 1.8V logic (settled on return: ~5ms). */
+```
+
 - Configuration checks (`slogic_config_check`: 800MHz/N, channel limits, trigger), samplerate lists, unpacking.
 - Raw CSR accesses (`slogic_read32/write32/read64/write64/read_burst/write_burst`), sample clock measurement.
 - Flash: pads probe, read/erase/program, application update (writes refused at/above 0x800000).
@@ -76,6 +84,8 @@ slogic16u3_util check                 # Self-test: counter + pattern generator c
 slogic16u3_util bench 16 200 5        # Throughput: 16 channels at 200MS/s for 5s (overflow reported).
 slogic16u3_util clock                 # Sample clock frequency vs host clock (ppm).
 slogic16u3_util reg 0x800             # Raw register access.
+slogic16u3_util threshold 0.9         # Inputs threshold (V at the connector, all the channels; no value: read).
+slogic16u3_util threshold scan        # Level of each input (static signals), measured with the threshold.
 slogic16u3_util out                   # Outputs: state, pad levels (AUX0/AUX1, output channels).
 slogic16u3_util out AUX0 trigger      # Trigger out (out timing <width> <delay> <period> <high>: cycles).
 slogic16u3_util out AUX1 periodic     # Reference ticks / square wave (period/high from out timing).
@@ -89,6 +99,7 @@ slogic16u3_record -r 100M -c 16 -n 1M -o capture.vcd   # VCD/CSV/u8 (unpacked)/r
 slogic16u3_record -r 800M -c 4 -t 2 -o capture.bin     # Continuous for 2s.
 slogic16u3_record -g -r 100M -c 16 -n 1M -o gen.vcd    # Pattern generator (no probes): UART/SPI/PWM/clock/Gray.
 slogic16u3_record -r 200M -c 16 -T CH1=f -P 4000 -n 100k -o trig.vcd # Hardware trigger, 4000 pre-trigger samples.
+slogic16u3_record -V 0.9 -r 100M -n 1M -o lv.vcd       # Inputs threshold: 0.9V (1.8V logic).
 slogic16u3_util -d sim check                           # Any tool on the simulated device.
 ```
 
@@ -110,6 +121,8 @@ software/sigrok/install/bin/sigrok-cli -d litex-slogic -c samplerate=100M:patter
     -P uart:rx=CH0:baudrate=1000000 -A uart=rx-data     # Pattern generator: the UART text, no probes.
 software/sigrok/install/bin/sigrok-cli -d litex-slogic -c samplerate=200M:captureratio=10 --samples 100k \
     --triggers CH1=f --wait-trigger -O vcd -o trig.vcd  # Hardware trigger (-l 4: "Hardware trigger" logged).
+software/sigrok/install/bin/sigrok-cli -d litex-slogic -c samplerate=100M:voltage_threshold=0.9-0.9 \
+    --samples 1M -O vcd -o lv.vcd                       # Inputs threshold: 0.9V (PulseView: "Voltage Threshold").
 software/sigrok/install/bin/pulseview -d litex-slogic
 ```
 
@@ -119,7 +132,8 @@ software/sigrok/install/bin/pulseview -d litex-slogic
 
 `slogic16u3_scopehal_bridge` exposes the device as a libscopehal remote bridge (SCPI control port 5025, waveform
 port 5026), with an edge trigger and pre-trigger samples (hardware trigger with gateware 0.2 when the
-pre-trigger fits, else software):
+pre-trigger fits, else software), and the inputs threshold (digital threshold of the channels, `THRESH <V>` /
+`THRESH?` on the bridge):
 
 ```sh
 software/user/build/slogic16u3_scopehal_bridge            # -d sim for the simulated device.
@@ -140,7 +154,7 @@ litex_cli --regs                                    # CSRs (build/csr.csv).
 
 | Test                               | What                                                                    |
 |------------------------------------|-------------------------------------------------------------------------|
-| `make -C software/user check`      | libslogic16u3 on the simulated device: configurations, captures (data checked), overflow, unpacking, Flash probe/update/region guard, pattern generator decoded (UART/SPI/clock/Gray), hardware trigger (positions, windows, checks), outputs (discovery, set/get, readback captures). |
+| `make -C software/user check`      | libslogic16u3 on the simulated device: configurations, captures (data checked), overflow, unpacking, Flash probe/update/region guard, pattern generator decoded (UART/SPI/clock/Gray), hardware trigger (positions, windows, checks), outputs (discovery, set/get, readback captures), inputs threshold (set/get, limits). |
 | `test/test_sigrok.py`              | sigrok-cli + litex-slogic: scan, counter pattern captures 4/8/16 channels, pattern generator UART/SPI decoded, invalid configurations, hardware trigger and soft trigger fallback. |
 | `test/test_scopehal_bridge.py`     | Bridge protocol as libscopehal drives it: identification, free running and triggered waveforms. |
 | `test/test_regs.py`                | slogic_regs.h against the target csr.csv.                                |

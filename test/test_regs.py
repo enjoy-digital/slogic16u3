@@ -78,7 +78,7 @@ class TestRegs(unittest.TestCase):
         self.assertEqual(mems["flash_buffer"], (h["SLOGIC_FLASH_BUFFER_BASE"], h["SLOGIC_FLASH_BUFFER_SIZE"]))
 
     def test_outputs_build(self):
-        # Output channels build: same CSR map, LVCMOS33 output channels (others input only), AUX IOs,
+        # Output channels build: same CSR map, LVCMOS33 output channels (others: SSTL33_I inputs), AUX IOs,
         # tristate buffers (IOBUF) on the AUX IOs and the output channels.
         def elaborate(**kwargs):
             platform = sipeed_slogic16u3.Platform(toolchain="gowin")
@@ -93,14 +93,17 @@ class TestRegs(unittest.TestCase):
         csv0, cst0, v0 = elaborate()
         csv1, cst1, v1 = elaborate(outputs=[14, 15])
         self.assertEqual(csv0, csv1)
+        # Inputs: SSTL33_I on the threshold VREF (M8, defined first in the .cst), threshold output on J12.
+        sstl = "IO_TYPE=SSTL33_I VREF=vref_threshold PULL_MODE=NONE"
         for i in range(16):
-            std = "LVCMOS33" if i in [14, 15] else "LVCMOS15UD33"
-            self.assertIn(f'IO_PORT "la_ch{i}" IO_TYPE={std};', cst1)
+            std = "IO_TYPE=LVCMOS33" if i in [14, 15] else sstl
+            self.assertIn(f'IO_PORT "la_ch{i}" {std};', cst1)
+            self.assertIn(f'IO_PORT "la_ch{i}" {sstl};', cst0) # Default build: all the channels inputs.
         for cst in [cst0, cst1]:
             self.assertIn('IO_PORT "serial_tx" IO_TYPE=LVCMOS33;', cst)
             self.assertIn('IO_PORT "serial_rx" IO_TYPE=LVCMOS33;', cst)
-        for i in range(16): # Default build: all the channels input only.
-            self.assertIn(f'IO_PORT "la_ch[{i}]" IO_TYPE=LVCMOS15UD33;', cst0)
+            self.assertTrue(cst.startswith("USE_VREF_DRIVER vref_threshold M8;\n"))
+            self.assertIn('IO_LOC "threshold_pdm" J12;', cst)
         iobufs = lambda v: len(re.findall(r"^IOBUF\b", v, re.M))
         self.assertEqual(iobufs(v1) - iobufs(v0), 2)
         with self.assertRaises(AssertionError):

@@ -92,6 +92,14 @@ class TestScopehalBridge(unittest.TestCase):
         depths = [int(x) for x in self.query("DEPTHS?").split(",") if x]
         self.assertIn(100000, depths)
 
+    def test_threshold(self):
+        # Inputs threshold: default, set (10-bit steps), clamped to the limits.
+        self.assertAlmostEqual(float(self.query("THRESH?")), 1.65, delta=0.004)
+        self.cmd("THRESH 3.3")
+        self.assertAlmostEqual(float(self.query("THRESH?")), 3.3, delta=0.004)
+        self.cmd("THRESH 9")
+        self.assertAlmostEqual(float(self.query("THRESH?")), 6.0, delta=0.004)
+
     def test_free_running(self):
         # Counter pattern on CH0-CH7 at 100MHz (divider 8: sample i = 8*i).
         self.cmd("RATE 100000000")

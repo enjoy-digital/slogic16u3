@@ -35,10 +35,10 @@ index 024dd4da..97806095 100644
  SR_DRIVER([Link Instruments MSO-19], [link-mso19], [libserialport])
 diff --git a/src/hardware/litex-slogic/api.c b/src/hardware/litex-slogic/api.c
 new file mode 100644
-index 00000000..e7e87ca5
+index 00000000..a0e52928
 --- /dev/null
 +++ b/src/hardware/litex-slogic/api.c
-@@ -0,0 +1,382 @@
+@@ -0,0 +1,411 @@
 +/*
 + * This file is part of the libsigrok project.
 + *
@@ -87,7 +87,11 @@ index 00000000..e7e87ca5
 +	SR_CONF_TRIGGER_MATCH | SR_CONF_LIST,
 +	SR_CONF_CAPTURE_RATIO | SR_CONF_GET | SR_CONF_SET,
 +	SR_CONF_PATTERN_MODE | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
++	SR_CONF_VOLTAGE_THRESHOLD | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
 +};
++
++/* Inputs threshold steps of the list (V, any value between the limits can be set). */
++#define THRESHOLD_STEP 0.05
 +
 +static const int32_t trigger_matches[] = {
 +	SR_TRIGGER_ZERO,
@@ -122,6 +126,9 @@ index 00000000..e7e87ca5
 +	devc = g_malloc0(sizeof(*devc));
 +	devc->conn = g_strdup(conn);
 +	slogic_get_info(dev, &devc->info);
++	devc->threshold = SLOGIC_THRESHOLD_DEFAULT;
++	if (slogic_has_threshold(&devc->info))
++		slogic_threshold_get(dev, &devc->threshold);
 +	slogic_close(dev);
 +
 +	/* Samplerates: all the 16 channels ones, plus the higher 8/4 channels ones. */
@@ -164,6 +171,8 @@ index 00000000..e7e87ca5
 +		sr_err("Could not open %s: %s.", devc->conn, slogic_strerror(r));
 +		return SR_ERR;
 +	}
++	if (slogic_has_threshold(&devc->info))
++		slogic_threshold_set(devc->dev, devc->threshold);
 +	return SR_OK;
 +}
 +
@@ -204,6 +213,9 @@ index 00000000..e7e87ca5
 +	case SR_CONF_PATTERN_MODE:
 +		*data = g_variant_new_string(patterns[devc->pattern]);
 +		break;
++	case SR_CONF_VOLTAGE_THRESHOLD:
++		*data = std_gvar_tuple_double(devc->threshold, devc->threshold);
++		break;
 +	default:
 +		return SR_ERR_NA;
 +	}
@@ -239,6 +251,20 @@ index 00000000..e7e87ca5
 +			return SR_ERR_ARG;
 +		devc->pattern = idx;
 +		break;
++	case SR_CONF_VOLTAGE_THRESHOLD: {
++		/* One threshold for all the channels: (low, high) with low = high (their mean else). */
++		double low, high, volts;
++		if (!slogic_has_threshold(&devc->info))
++			return SR_ERR_NA;
++		g_variant_get(data, "(dd)", &low, &high);
++		volts = (low + high)/2;
++		if (volts < SLOGIC_THRESHOLD_MIN || volts > SLOGIC_THRESHOLD_MAX)
++			return SR_ERR_ARG;
++		if (devc->dev && slogic_threshold_set(devc->dev, volts) != SLOGIC_OK)
++			return SR_ERR;
++		devc->threshold = volts;
++		break;
++	}
 +	default:
 +		return SR_ERR_NA;
 +	}
@@ -264,6 +290,9 @@ index 00000000..e7e87ca5
 +		break;
 +	case SR_CONF_PATTERN_MODE:
 +		*data = g_variant_new_strv(ARRAY_AND_SIZE(patterns));
++		break;
++	case SR_CONF_VOLTAGE_THRESHOLD:
++		*data = std_gvar_min_max_step_thresholds(SLOGIC_THRESHOLD_MIN, SLOGIC_THRESHOLD_MAX, THRESHOLD_STEP);
 +		break;
 +	default:
 +		return SR_ERR_NA;
@@ -423,10 +452,10 @@ index 00000000..e7e87ca5
 +SR_REGISTER_DEV_DRIVER(litex_slogic_driver_info);
 diff --git a/src/hardware/litex-slogic/libslogic16u3/slogic.c b/src/hardware/litex-slogic/libslogic16u3/slogic.c
 new file mode 100644
-index 00000000..9a130d38
+index 00000000..c6ff2168
 --- /dev/null
 +++ b/src/hardware/litex-slogic/libslogic16u3/slogic.c
-@@ -0,0 +1,766 @@
+@@ -0,0 +1,808 @@
 +/* SPDX-License-Identifier: BSD-2-Clause
 + *
 + * libslogic16u3: device, registers, configuration and capture.
@@ -1142,6 +1171,48 @@ index 00000000..9a130d38
 +    return slogic_write32(dev, SLOGIC_ANALYZER_OUT_CTRL, ctrl & ~0xffu);
 +}
 +
++/* Inputs threshold */
++/*------------------*/
++
++#define SLOGIC_THRESHOLD_SETTLE_MS 5 /* VREF filter settling time after a change (~2ms measured). */
++
++int slogic_has_threshold(const struct slogic_info *info)
++{
++    return info && (info->version & 0xffff) >= 4;
++}
++
++int slogic_threshold_set(struct slogic_dev *dev, double volts)
++{
++    uint32_t value, old;
++    int r;
++
++    if (!dev || !slogic_has_threshold(&dev->info) ||
++        !(volts >= SLOGIC_THRESHOLD_MIN && volts <= SLOGIC_THRESHOLD_MAX))
++        return SLOGIC_ERR_ARG;
++    value = (uint32_t)(volts/SLOGIC_THRESHOLD_FULL*(1 << SLOGIC_THRESHOLD_BITS) + 0.5);
++    if ((r = slogic_read32(dev, SLOGIC_ANALYZER_THRESHOLD, &old)))
++        return r;
++    if (value == old)
++        return SLOGIC_OK;
++    if ((r = slogic_write32(dev, SLOGIC_ANALYZER_THRESHOLD, value)))
++        return r;
++    slogic_sleep_ms(SLOGIC_THRESHOLD_SETTLE_MS);
++    return SLOGIC_OK;
++}
++
++int slogic_threshold_get(struct slogic_dev *dev, double *volts)
++{
++    uint32_t value;
++    int r;
++
++    if (!dev || !volts || !slogic_has_threshold(&dev->info))
++        return SLOGIC_ERR_ARG;
++    if ((r = slogic_read32(dev, SLOGIC_ANALYZER_THRESHOLD, &value)))
++        return r;
++    *volts = (value & ((1 << SLOGIC_THRESHOLD_BITS) - 1))*SLOGIC_THRESHOLD_FULL/(1 << SLOGIC_THRESHOLD_BITS);
++    return SLOGIC_OK;
++}
++
 +/* Data */
 +/*------*/
 +
@@ -1195,10 +1266,10 @@ index 00000000..9a130d38
 +}
 diff --git a/src/hardware/litex-slogic/libslogic16u3/slogic.h b/src/hardware/litex-slogic/libslogic16u3/slogic.h
 new file mode 100644
-index 00000000..56419f8f
+index 00000000..8358e474
 --- /dev/null
 +++ b/src/hardware/litex-slogic/libslogic16u3/slogic.h
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,266 @@
 +/* SPDX-License-Identifier: BSD-2-Clause
 + *
 + * libslogic16u3: SLogic16U3 (LiteX gateware) host library.
@@ -1413,6 +1484,21 @@ index 00000000..56419f8f
 +int slogic_output_levels(struct slogic_dev *dev, uint32_t *levels); /* Pad levels (bit n: output n). */
 +int slogic_outputs_off(struct slogic_dev *dev);                       /* All tristate. */
 +
++/* Inputs threshold (gateware 0.4) */
++/*--------------------------------*/
++
++/* Threshold voltage of the inputs at the connector, shared by all the channels (the gateware filters a
++ * pulse density output to the reference of the input buffers): SLOGIC_THRESHOLD_MIN to
++ * SLOGIC_THRESHOLD_MAX V, ~6.5mV steps, 1.65V after configuration. The reference takes ~2ms to settle
++ * after a change (waited). */
++#define SLOGIC_THRESHOLD_MIN     0.0
++#define SLOGIC_THRESHOLD_MAX     6.0
++#define SLOGIC_THRESHOLD_DEFAULT 1.65
++
++int slogic_has_threshold(const struct slogic_info *info);
++int slogic_threshold_set(struct slogic_dev *dev, double volts);
++int slogic_threshold_get(struct slogic_dev *dev, double *volts);
++
 +/* Flash (configuration SPI Flash, remote update) */
 +/*-----------------------------------------------*/
 +
@@ -1521,10 +1607,10 @@ index 00000000..35c8571e
 +#endif /* SLOGIC_INTERNAL_H */
 diff --git a/src/hardware/litex-slogic/libslogic16u3/slogic_regs.h b/src/hardware/litex-slogic/libslogic16u3/slogic_regs.h
 new file mode 100644
-index 00000000..ef776e33
+index 00000000..67f3bee4
 --- /dev/null
 +++ b/src/hardware/litex-slogic/libslogic16u3/slogic_regs.h
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,125 @@
 +/* SPDX-License-Identifier: BSD-2-Clause
 + *
 + * SLogic16U3 gateware registers (fixed CSR map, slogic_16u3.py csr_map, checked against the generated
@@ -1586,6 +1672,7 @@ index 00000000..ef776e33
 +#define SLOGIC_ANALYZER_OUT_HIGH     (SLOGIC_ANALYZER_BASE + 0x58) /* Periodic high cycles (write-only). */
 +#define SLOGIC_ANALYZER_OUT_LOW      (SLOGIC_ANALYZER_BASE + 0x5c) /* Periodic low cycles (write-only). */
 +#define SLOGIC_ANALYZER_OUT_LEVELS   (SLOGIC_ANALYZER_BASE + 0x60)
++#define SLOGIC_ANALYZER_THRESHOLD    (SLOGIC_ANALYZER_BASE + 0x64) /* VREF output density (10-bit). */
 +
 +#define SLOGIC_MAGIC                 0x534c4f47 /* "SLOG". */
 +
@@ -1618,6 +1705,9 @@ index 00000000..ef776e33
 +#define SLOGIC_OUT_CONFIG_NAUX(c)    (((c) >> 16) & 0xf)
 +#define SLOGIC_OUT_MAX               8 /* gateware/output.py OUTPUT_MAX. */
 +
++#define SLOGIC_THRESHOLD_BITS        10   /* gateware/threshold.py. */
++#define SLOGIC_THRESHOLD_FULL        6.66 /* V at the connector for a density of 1. */
++
 +/* Flash */
 +/*-------*/
 +
@@ -1648,10 +1738,10 @@ index 00000000..ef776e33
 +#endif /* SLOGIC_REGS_H */
 diff --git a/src/hardware/litex-slogic/libslogic16u3/slogic_sim.c b/src/hardware/litex-slogic/libslogic16u3/slogic_sim.c
 new file mode 100644
-index 00000000..c81873aa
+index 00000000..a30524e7
 --- /dev/null
 +++ b/src/hardware/litex-slogic/libslogic16u3/slogic_sim.c
-@@ -0,0 +1,699 @@
+@@ -0,0 +1,703 @@
 +/* SPDX-License-Identifier: BSD-2-Clause
 + *
 + * libslogic16u3: simulated device (software model of the gateware), for tests and development without
@@ -1716,6 +1806,7 @@ index 00000000..c81873aa
 +    double   t0;
 +    /* Trigger. */
 +    uint32_t trigger, trigger_level, trigger_edge, pretrigger;
++    uint32_t threshold;
 +    int      armed;
 +    uint64_t search;      /* Next sample searched for the trigger. */
 +    uint64_t trigger_count;
@@ -2105,7 +2196,7 @@ index 00000000..c81873aa
 +    }
 +    switch (addr) {
 +    case SLOGIC_ANALYZER_MAGIC:     return SLOGIC_MAGIC;
-+    case SLOGIC_ANALYZER_VERSION:   return 0x00000003;
++    case SLOGIC_ANALYZER_VERSION:   return 0x00000004;
 +    case SLOGIC_ANALYZER_CONFIG:    return 16 | SIM_RATIO << 8 | (SIM_FIFO_WORDS/64) << 16;
 +    case SLOGIC_ANALYZER_BASE_RATE: return (uint32_t)SIM_BASE_RATE;
 +    case SLOGIC_ANALYZER_CONTROL:   return s->control;
@@ -2137,6 +2228,7 @@ index 00000000..c81873aa
 +        }
 +        return l;
 +    }
++    case SLOGIC_ANALYZER_THRESHOLD: return s->threshold;
 +    case SLOGIC_FLASH_CONTROL:      return s->flash_control;
 +    case SLOGIC_FLASH_DIVIDER:      return s->flash_divider;
 +    case SLOGIC_FLASH_XFER:         return s->flash_xfer;
@@ -2175,6 +2267,7 @@ index 00000000..c81873aa
 +    case SLOGIC_ANALYZER_OUT_PULSE:  s->out_pulse  = val; break;
 +    case SLOGIC_ANALYZER_OUT_HIGH:   s->out_high   = val & 0xffffff; break;
 +    case SLOGIC_ANALYZER_OUT_LOW:    s->out_low    = val & 0xffffff; break;
++    case SLOGIC_ANALYZER_THRESHOLD:  s->threshold  = val & ((1 << SLOGIC_THRESHOLD_BITS) - 1); break;
 +    case SLOGIC_ANALYZER_LIMIT:     s->limit = (s->limit & 0xffffffffULL) | (uint64_t)val << 32; break;
 +    case SLOGIC_ANALYZER_LIMIT + 4: s->limit = (s->limit & ~0xffffffffULL) | val; break;
 +    case SLOGIC_FLASH_CONTROL:
@@ -2323,6 +2416,7 @@ index 00000000..c81873aa
 +    memset(s->flash.mem, 0xff, SLOGIC_FLASH_APP_SIZE);
 +    memset(s->flash.mem + SLOGIC_FLASH_APP_SIZE, 0xa5, SIM_FLASH_SIZE - SLOGIC_FLASH_APP_SIZE);
 +    s->divider = 1;
++    s->threshold = (uint32_t)(SLOGIC_THRESHOLD_DEFAULT/SLOGIC_THRESHOLD_FULL*(1 << SLOGIC_THRESHOLD_BITS) + 0.5);
 +    s->status  = SLOGIC_STATUS_DONE;
 +    s->t0      = slogic_time();
 +    s->pins[0] = 2; s->pins[1] = 0; s->pins[2] = 3; s->pins[3] = 1; /* Hidden mapping (probed). */
@@ -2353,10 +2447,10 @@ index 00000000..c81873aa
 +}
 diff --git a/src/hardware/litex-slogic/libslogic16u3/slogic_usb.c b/src/hardware/litex-slogic/libslogic16u3/slogic_usb.c
 new file mode 100644
-index 00000000..dbc13fc8
+index 00000000..baa20c41
 --- /dev/null
 +++ b/src/hardware/litex-slogic/libslogic16u3/slogic_usb.c
-@@ -0,0 +1,428 @@
+@@ -0,0 +1,430 @@
 +/* SPDX-License-Identifier: BSD-2-Clause
 + *
 + * libslogic16u3: USB3 transport (libusb-1.0).
@@ -2372,6 +2466,8 @@ index 00000000..dbc13fc8
 + * Copyright (c) 2026 Enjoy-Digital <enjoy-digital.fr>
 + *
 + */
++
++#define _POSIX_C_SOURCE 200809L /* O_CLOEXEC (strict C standard builds: libsigrok). */
 +
 +#include <stdio.h>
 +#include <stdlib.h>
@@ -2966,10 +3062,10 @@ index 00000000..650e5596
 +}
 diff --git a/src/hardware/litex-slogic/protocol.h b/src/hardware/litex-slogic/protocol.h
 new file mode 100644
-index 00000000..9eda268b
+index 00000000..dcb5fe40
 --- /dev/null
 +++ b/src/hardware/litex-slogic/protocol.h
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,73 @@
 +/*
 + * This file is part of the libsigrok project.
 + *
@@ -3017,6 +3113,7 @@ index 00000000..9eda268b
 +	uint64_t limit_samples;
 +	uint64_t limit_msec;
 +	uint64_t capture_ratio;
++	double threshold;              /* Inputs threshold (V, gateware >= 0.4). */
 +	int pattern;                   /* 0: inputs, 1: counter test pattern, 2: pattern generator. */
 +
 +	/* Acquisition. */

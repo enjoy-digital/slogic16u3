@@ -104,6 +104,10 @@ protected:
 
 	size_t m_digitalChannelCount;
 
+	//Inputs threshold (one for all the channels, bridge/gateware >= 0.4)
+	bool m_thresholdConfigurable;
+	float m_threshold;
+
 public:
 	static std::string GetDriverNameInternal();
 	OSCILLOSCOPE_INITPROC(SLogicOscilloscope);

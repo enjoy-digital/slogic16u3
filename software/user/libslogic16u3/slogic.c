@@ -713,6 +713,48 @@ int slogic_outputs_off(struct slogic_dev *dev)
     return slogic_write32(dev, SLOGIC_ANALYZER_OUT_CTRL, ctrl & ~0xffu);
 }
 
+/* Inputs threshold */
+/*------------------*/
+
+#define SLOGIC_THRESHOLD_SETTLE_MS 5 /* VREF filter settling time after a change (~2ms measured). */
+
+int slogic_has_threshold(const struct slogic_info *info)
+{
+    return info && (info->version & 0xffff) >= 4;
+}
+
+int slogic_threshold_set(struct slogic_dev *dev, double volts)
+{
+    uint32_t value, old;
+    int r;
+
+    if (!dev || !slogic_has_threshold(&dev->info) ||
+        !(volts >= SLOGIC_THRESHOLD_MIN && volts <= SLOGIC_THRESHOLD_MAX))
+        return SLOGIC_ERR_ARG;
+    value = (uint32_t)(volts/SLOGIC_THRESHOLD_FULL*(1 << SLOGIC_THRESHOLD_BITS) + 0.5);
+    if ((r = slogic_read32(dev, SLOGIC_ANALYZER_THRESHOLD, &old)))
+        return r;
+    if (value == old)
+        return SLOGIC_OK;
+    if ((r = slogic_write32(dev, SLOGIC_ANALYZER_THRESHOLD, value)))
+        return r;
+    slogic_sleep_ms(SLOGIC_THRESHOLD_SETTLE_MS);
+    return SLOGIC_OK;
+}
+
+int slogic_threshold_get(struct slogic_dev *dev, double *volts)
+{
+    uint32_t value;
+    int r;
+
+    if (!dev || !volts || !slogic_has_threshold(&dev->info))
+        return SLOGIC_ERR_ARG;
+    if ((r = slogic_read32(dev, SLOGIC_ANALYZER_THRESHOLD, &value)))
+        return r;
+    *volts = (value & ((1 << SLOGIC_THRESHOLD_BITS) - 1))*SLOGIC_THRESHOLD_FULL/(1 << SLOGIC_THRESHOLD_BITS);
+    return SLOGIC_OK;
+}
+
 /* Data */
 /*------*/
 

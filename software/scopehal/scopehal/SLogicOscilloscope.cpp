@@ -56,6 +56,8 @@ SLogicOscilloscope::SLogicOscilloscope(SCPITransport* transport)
 	, SCPIInstrument(transport)
 	, RemoteBridgeOscilloscope(transport, true)
 	, m_digitalChannelCount(16)
+	, m_thresholdConfigurable(false)
+	, m_threshold(1.6f)
 {
 	//16 digital channels, hardware names "0".."15" (bridge channel numbers)
 	static const char* colors[8] = { "#ffff00", "#ff6abc", "#00ffff", "#00c100", "#d7ffd7", "#8482ff", "#ff0000", "#ff8000" };
@@ -76,6 +78,12 @@ SLogicOscilloscope::SLogicOscilloscope(SCPITransport* transport)
 	auto csock = dynamic_cast<SCPITwinLanTransport*>(m_transport);
 	if(!csock)
 		LogFatal("SLogicOscilloscope expects a SCPITwinLanTransport\n");
+
+	//Inputs threshold (empty reply: fixed threshold of the gateware before 0.4)
+	m_transport->SendCommand("THRESH?");
+	auto thresh = m_transport->ReadReply();
+	m_thresholdConfigurable = !thresh.empty();
+	m_threshold = m_thresholdConfigurable ? stof(thresh) : 1.6f;
 
 	SetSampleRate(100000000L);
 	SetSampleDepth(100000);
@@ -373,7 +381,7 @@ bool SLogicOscilloscope::IsDigitalHysteresisConfigurable()
 
 bool SLogicOscilloscope::IsDigitalThresholdConfigurable()
 {
-	return false; //Fixed input threshold (gateware), DAC threshold to come
+	return m_thresholdConfigurable;
 }
 
 float SLogicOscilloscope::GetDigitalHysteresis(size_t /*channel*/)
@@ -383,13 +391,20 @@ float SLogicOscilloscope::GetDigitalHysteresis(size_t /*channel*/)
 
 float SLogicOscilloscope::GetDigitalThreshold(size_t /*channel*/)
 {
-	return 1.6;
+	return m_threshold;
 }
 
 void SLogicOscilloscope::SetDigitalHysteresis(size_t /*channel*/, float /*level*/)
 {
 }
 
-void SLogicOscilloscope::SetDigitalThreshold(size_t /*channel*/, float /*level*/)
+void SLogicOscilloscope::SetDigitalThreshold(size_t /*channel*/, float level)
 {
+	//One threshold for all the channels (VREF of the inputs bank)
+	if(!m_thresholdConfigurable)
+		return;
+	level = max(0.0f, min(6.0f, level));
+	lock_guard<recursive_mutex> lock(m_mutex);
+	m_transport->SendCommand("THRESH " + to_string(level));
+	m_threshold = level;
 }

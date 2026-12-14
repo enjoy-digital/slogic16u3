@@ -212,6 +212,21 @@ int slogic_output_timing(struct slogic_dev *dev, uint32_t width, uint32_t delay,
 int slogic_output_levels(struct slogic_dev *dev, uint32_t *levels); /* Pad levels (bit n: output n). */
 int slogic_outputs_off(struct slogic_dev *dev);                       /* All tristate. */
 
+/* Inputs threshold (gateware 0.4) */
+/*--------------------------------*/
+
+/* Threshold voltage of the inputs at the connector, shared by all the channels (the gateware filters a
+ * pulse density output to the reference of the input buffers): SLOGIC_THRESHOLD_MIN to
+ * SLOGIC_THRESHOLD_MAX V, ~6.5mV steps, 1.65V after configuration. The reference takes ~2ms to settle
+ * after a change (waited). */
+#define SLOGIC_THRESHOLD_MIN     0.0
+#define SLOGIC_THRESHOLD_MAX     6.0
+#define SLOGIC_THRESHOLD_DEFAULT 1.65
+
+int slogic_has_threshold(const struct slogic_info *info);
+int slogic_threshold_set(struct slogic_dev *dev, double volts);
+int slogic_threshold_get(struct slogic_dev *dev, double *volts);
+
 /* Flash (configuration SPI Flash, remote update) */
 /*-----------------------------------------------*/
 

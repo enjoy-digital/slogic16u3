@@ -46,7 +46,11 @@ static const uint32_t devopts[] = {
 	SR_CONF_TRIGGER_MATCH | SR_CONF_LIST,
 	SR_CONF_CAPTURE_RATIO | SR_CONF_GET | SR_CONF_SET,
 	SR_CONF_PATTERN_MODE | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
+	SR_CONF_VOLTAGE_THRESHOLD | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
 };
+
+/* Inputs threshold steps of the list (V, any value between the limits can be set). */
+#define THRESHOLD_STEP 0.05
 
 static const int32_t trigger_matches[] = {
 	SR_TRIGGER_ZERO,
@@ -81,6 +85,9 @@ static GSList *scan(struct sr_dev_driver *di, GSList *options)
 	devc = g_malloc0(sizeof(*devc));
 	devc->conn = g_strdup(conn);
 	slogic_get_info(dev, &devc->info);
+	devc->threshold = SLOGIC_THRESHOLD_DEFAULT;
+	if (slogic_has_threshold(&devc->info))
+		slogic_threshold_get(dev, &devc->threshold);
 	slogic_close(dev);
 
 	/* Samplerates: all the 16 channels ones, plus the higher 8/4 channels ones. */
@@ -123,6 +130,8 @@ static int dev_open(struct sr_dev_inst *sdi)
 		sr_err("Could not open %s: %s.", devc->conn, slogic_strerror(r));
 		return SR_ERR;
 	}
+	if (slogic_has_threshold(&devc->info))
+		slogic_threshold_set(devc->dev, devc->threshold);
 	return SR_OK;
 }
 
@@ -163,6 +172,9 @@ static int config_get(uint32_t key, GVariant **data,
 	case SR_CONF_PATTERN_MODE:
 		*data = g_variant_new_string(patterns[devc->pattern]);
 		break;
+	case SR_CONF_VOLTAGE_THRESHOLD:
+		*data = std_gvar_tuple_double(devc->threshold, devc->threshold);
+		break;
 	default:
 		return SR_ERR_NA;
 	}
@@ -198,6 +210,20 @@ static int config_set(uint32_t key, GVariant *data,
 			return SR_ERR_ARG;
 		devc->pattern = idx;
 		break;
+	case SR_CONF_VOLTAGE_THRESHOLD: {
+		/* One threshold for all the channels: (low, high) with low = high (their mean else). */
+		double low, high, volts;
+		if (!slogic_has_threshold(&devc->info))
+			return SR_ERR_NA;
+		g_variant_get(data, "(dd)", &low, &high);
+		volts = (low + high)/2;
+		if (volts < SLOGIC_THRESHOLD_MIN || volts > SLOGIC_THRESHOLD_MAX)
+			return SR_ERR_ARG;
+		if (devc->dev && slogic_threshold_set(devc->dev, volts) != SLOGIC_OK)
+			return SR_ERR;
+		devc->threshold = volts;
+		break;
+	}
 	default:
 		return SR_ERR_NA;
 	}
@@ -223,6 +249,9 @@ static int config_list(uint32_t key, GVariant **data,
 		break;
 	case SR_CONF_PATTERN_MODE:
 		*data = g_variant_new_strv(ARRAY_AND_SIZE(patterns));
+		break;
+	case SR_CONF_VOLTAGE_THRESHOLD:
+		*data = std_gvar_min_max_step_thresholds(SLOGIC_THRESHOLD_MIN, SLOGIC_THRESHOLD_MAX, THRESHOLD_STEP);
 		break;
 	default:
 		return SR_ERR_NA;

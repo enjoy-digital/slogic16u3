@@ -131,3 +131,14 @@ class TestSigrok(unittest.TestCase):
         r = self.run_cli("-c", "samplerate=400M", "--samples", "10")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn(b"too high for 16 channels", r.stderr)
+
+    def test_voltage_threshold(self):
+        # Inputs threshold: listed, default, set with a capture, out of range refused.
+        r = self.run_cli("--show")
+        self.assertIn(b"voltage_threshold", r.stdout)
+        r = self.run_cli("--get", "voltage_threshold")
+        self.assertIn(b"1.65", r.stdout)
+        r = self.run_cli("-c", "samplerate=1M:pattern=counter:voltage_threshold=3.3-3.3", "--samples", "10")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.run_cli("-c", "samplerate=1M:voltage_threshold=7-7", "--samples", "10")
+        self.assertNotEqual(r.returncode, 0)

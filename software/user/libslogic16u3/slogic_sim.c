@@ -62,6 +62,7 @@ struct sim {
     double   t0;
     /* Trigger. */
     uint32_t trigger, trigger_level, trigger_edge, pretrigger;
+    uint32_t threshold;
     int      armed;
     uint64_t search;      /* Next sample searched for the trigger. */
     uint64_t trigger_count;
@@ -451,7 +452,7 @@ static uint32_t sim_read(struct sim *s, uint32_t addr)
     }
     switch (addr) {
     case SLOGIC_ANALYZER_MAGIC:     return SLOGIC_MAGIC;
-    case SLOGIC_ANALYZER_VERSION:   return 0x00000003;
+    case SLOGIC_ANALYZER_VERSION:   return 0x00000004;
     case SLOGIC_ANALYZER_CONFIG:    return 16 | SIM_RATIO << 8 | (SIM_FIFO_WORDS/64) << 16;
     case SLOGIC_ANALYZER_BASE_RATE: return (uint32_t)SIM_BASE_RATE;
     case SLOGIC_ANALYZER_CONTROL:   return s->control;
@@ -483,6 +484,7 @@ static uint32_t sim_read(struct sim *s, uint32_t addr)
         }
         return l;
     }
+    case SLOGIC_ANALYZER_THRESHOLD: return s->threshold;
     case SLOGIC_FLASH_CONTROL:      return s->flash_control;
     case SLOGIC_FLASH_DIVIDER:      return s->flash_divider;
     case SLOGIC_FLASH_XFER:         return s->flash_xfer;
@@ -521,6 +523,7 @@ static void sim_write(struct sim *s, uint32_t addr, uint32_t val)
     case SLOGIC_ANALYZER_OUT_PULSE:  s->out_pulse  = val; break;
     case SLOGIC_ANALYZER_OUT_HIGH:   s->out_high   = val & 0xffffff; break;
     case SLOGIC_ANALYZER_OUT_LOW:    s->out_low    = val & 0xffffff; break;
+    case SLOGIC_ANALYZER_THRESHOLD:  s->threshold  = val & ((1 << SLOGIC_THRESHOLD_BITS) - 1); break;
     case SLOGIC_ANALYZER_LIMIT:     s->limit = (s->limit & 0xffffffffULL) | (uint64_t)val << 32; break;
     case SLOGIC_ANALYZER_LIMIT + 4: s->limit = (s->limit & ~0xffffffffULL) | val; break;
     case SLOGIC_FLASH_CONTROL:
@@ -669,6 +672,7 @@ int slogic_sim_open(const char *args, struct slogic_dev *dev)
     memset(s->flash.mem, 0xff, SLOGIC_FLASH_APP_SIZE);
     memset(s->flash.mem + SLOGIC_FLASH_APP_SIZE, 0xa5, SIM_FLASH_SIZE - SLOGIC_FLASH_APP_SIZE);
     s->divider = 1;
+    s->threshold = (uint32_t)(SLOGIC_THRESHOLD_DEFAULT/SLOGIC_THRESHOLD_FULL*(1 << SLOGIC_THRESHOLD_BITS) + 0.5);
     s->status  = SLOGIC_STATUS_DONE;
     s->t0      = slogic_time();
     s->pins[0] = 2; s->pins[1] = 0; s->pins[2] = 3; s->pins[3] = 1; /* Hidden mapping (probed). */

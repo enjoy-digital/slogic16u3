@@ -111,6 +111,7 @@ static void help(void)
            "  -g           Pattern generator (UART, SPI, PWM, clock, Gray counter) instead of the inputs.\n"
            "  -T trigger   Hardware trigger: CHn=0/1 (level), r/f/e (rising/falling/any edge), comma\n"
            "               separated, all ANDed (ex: CH1=f,CH6=1). -n: samples from the trigger.\n"
+           "  -V volts     Inputs threshold at the connector (0 to 6 V, default: unchanged, 1.65 V at power-up).\n"
            "  -P samples   Pre-trigger samples (default 0, max: 7680/15360/30720 for 16/8/4 channels).\n"
            "  -o file      Output: .vcd, .csv, .u8 (unpacked: 1/2 bytes per sample), else raw packed.\n");
 }
@@ -119,14 +120,14 @@ int main(int argc, char **argv)
 {
     struct slogic_config cfg = { .samplerate = 100000000, .channels = 16, .limit = 1000000 };
     const char *uri = NULL, *out = NULL;
-    double duration = 0;
+    double duration = 0, threshold = -1;
     struct slogic_dev *dev;
     struct slogic_info info;
     struct slogic_status st;
     char msg[160];
     int c, r;
 
-    while ((c = getopt(argc, argv, "d:r:c:n:t:pgT:P:o:h")) != -1) {
+    while ((c = getopt(argc, argv, "d:r:c:n:t:pgT:P:V:o:h")) != -1) {
         switch (c) {
         case 'd': uri = optarg; break;
         case 'r': cfg.samplerate = parse_rate(optarg); break;
@@ -143,6 +144,7 @@ int main(int argc, char **argv)
             }
             break;
         case 'P': cfg.pretrigger = strtoull(optarg, NULL, 0); break;
+        case 'V': threshold = atof(optarg); break;
         case 'o': out = optarg; break;
         default:  help(); return 1;
         }
@@ -158,6 +160,12 @@ int main(int argc, char **argv)
     slogic_get_info(dev, &info);
     if (slogic_config_check(&info, &cfg, msg, sizeof(msg))) {
         fprintf(stderr, "Invalid configuration: %s\n", msg);
+        slogic_close(dev);
+        return 1;
+    }
+
+    if (threshold >= 0 && (r = slogic_threshold_set(dev, threshold))) {
+        fprintf(stderr, "Threshold %.2f V: %s\n", threshold, slogic_strerror(r));
         slogic_close(dev);
         return 1;
     }

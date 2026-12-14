@@ -10,6 +10,7 @@
  *
  */
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -478,6 +479,32 @@ static void test_trigger(void)
     slogic_close(dev);
 }
 
+/* Inputs threshold (sim): default, set/get (10-bit steps), limits. */
+static void test_threshold(void)
+{
+    struct slogic_dev *dev = open_sim("sim:fast");
+    struct slogic_info info;
+    double volts;
+    uint32_t value;
+
+    CHECK_OK(slogic_get_info(dev, &info));
+    CHECK(slogic_has_threshold(&info));
+    CHECK_OK(slogic_threshold_get(dev, &volts));
+    CHECK(fabs(volts - SLOGIC_THRESHOLD_DEFAULT) < 0.004);
+    CHECK_OK(slogic_threshold_set(dev, 3.33));
+    CHECK_OK(slogic_read32(dev, SLOGIC_ANALYZER_THRESHOLD, &value));
+    CHECK(value == 512);
+    CHECK_OK(slogic_threshold_get(dev, &volts));
+    CHECK(fabs(volts - 3.33) < 0.004);
+    CHECK_OK(slogic_threshold_set(dev, SLOGIC_THRESHOLD_MIN));
+    CHECK_OK(slogic_threshold_set(dev, SLOGIC_THRESHOLD_MAX));
+    CHECK(slogic_threshold_set(dev, -0.1) == SLOGIC_ERR_ARG);
+    CHECK(slogic_threshold_set(dev, 6.1) == SLOGIC_ERR_ARG);
+    CHECK_OK(slogic_threshold_get(dev, &volts));
+    CHECK(fabs(volts - SLOGIC_THRESHOLD_MAX) < 0.004);
+    slogic_close(dev);
+}
+
 /* Outputs (sim, as the gateware): discovery, set/get, readback captures (periodic, trigger pulse). */
 static void test_outputs(void)
 {
@@ -573,6 +600,7 @@ int main(void)
     test_flash();
     test_trigger();
     test_outputs();
+    test_threshold();
     printf("libslogic16u3 tests: %d checks, %d failure(s)\n", checks, failures);
     return failures ? 1 : 0;
 }

@@ -45,6 +45,7 @@ struct dev_context {
 	uint64_t limit_samples;
 	uint64_t limit_msec;
 	uint64_t capture_ratio;
+	double threshold;              /* Inputs threshold (V, gateware >= 0.4). */
 	int pattern;                   /* 0: inputs, 1: counter test pattern, 2: pattern generator. */
 
 	/* Acquisition. */

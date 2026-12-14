@@ -157,6 +157,13 @@ static void scpi_line(struct bridge *b, char *line)
         reply(b, buf);
     } else if (!strcasecmp(line, "DEPTHS?")) {
         reply(b, "1000,10000,100000,1000000,10000000,");
+    } else if (!strcasecmp(line, "THRESH?")) {
+        /* Inputs threshold (V), empty: not adjustable (gateware < 0.4). */
+        double volts;
+        buf[0] = '\0';
+        if (slogic_has_threshold(&b->info) && slogic_threshold_get(b->dev, &volts) == SLOGIC_OK)
+            snprintf(buf, sizeof(buf), "%.3f", volts);
+        reply(b, buf);
     }
     /* Commands. */
     else if (!strcasecmp(line, "START"))  { b->armed = ARM_CONTINUOUS; b->force = 0; }
@@ -177,8 +184,14 @@ static void scpi_line(struct bridge *b, char *line)
         b->trig_edge = !strcasecmp(args, "FALLING") ? EDGE_FALLING : !strcasecmp(args, "ANY") ? EDGE_ANY : EDGE_RISING;
     } else if (!strcasecmp(line, "TRIG:DELAY") && args) {
         b->trig_delay_fs = strtoll(args, NULL, 10);
+    } else if (!strcasecmp(line, "THRESH") && args) {
+        double volts = atof(args);
+        if (volts < SLOGIC_THRESHOLD_MIN) volts = SLOGIC_THRESHOLD_MIN;
+        if (volts > SLOGIC_THRESHOLD_MAX) volts = SLOGIC_THRESHOLD_MAX;
+        if (slogic_has_threshold(&b->info))
+            slogic_threshold_set(b->dev, volts);
     } else if (!strcasecmp(line, "TRIG:MODE") || !strcasecmp(line, "TRIG:LEV")) {
-        /* Edge only / no threshold control (fixed input threshold). */
+        /* Edge only (the inputs threshold is set with THRESH). */
     } else if (line[0] == ':') {
         char *cmd = strchr(line + 1, ':');
         int ch;

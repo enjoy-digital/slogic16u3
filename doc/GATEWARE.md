@@ -42,6 +42,7 @@ accuracy). `slogic16u3_util clock` measures the sample clock against the host cl
 | Capture                      | [capture.py](../gateware/capture.py)       | Test pattern, decimation /N (any N), hardware trigger, 4/8/16 channels, 32-bit packer, 64-bit words, limit, overflow. |
 | Trigger                      | [trigger.py](../gateware/trigger.py)       | Single stage trigger on the captured samples: per channel low/high/rising/falling/any edge, all ANDed (edge, level, pattern). |
 | Output                       | [output.py](../gateware/output.py)         | Tristate outputs (AUX IOs, output channels): GPIO, trigger pulse (width/delay), armed, capture, periodic, generator channel. |
+| Threshold                    | [threshold.py](../gateware/threshold.py)   | Inputs threshold: 10-bit pulse density (sigma-delta) to the VREF of the input buffers, 0-6V at the connector. |
 | Pattern Generator            | [generator.py](../gateware/generator.py)   | Capture source 2: UART, SPI, PWM, 100MHz clock, Gray counter at 800MS/s, restarts with each capture. |
 | Analyzer                     | [analyzer.py](../gateware/analyzer.py)     | Capture + CDC (64-bit: 400MB/s needs > 32 bits per sys cycle) + FIFO (also the pre-trigger buffer), info/control/status CSRs, sample clock counter. |
 | USB3 Device                  | [usb3.py](../gateware/usb3.py)             | USB3-PIPE Device Core: EP0 Wishbone bridge, Bulk IN (64-bit).         |
@@ -121,7 +122,7 @@ accuracy). `slogic16u3_util clock` measures the sample clock against the host cl
   The loopback self-test (`slogic16u3_util loopback`) measures the whole path on hardware: output → pad → wire → input → IDES8.
   Measured on hardware with an output channel read back through its own pad (`loopback CH15 CH15`): 5 cycles
   (generator → output 1 + input path 4); captured trigger sample → captured trigger pulse: 12 cycles (8 + 4).
-- **Electrical** (output channels): see doc/HARDWARE.md. The output goes through the input divider, giving ~1.2-1.5V at the connector with weak drive. The pin captures with the LVCMOS33 threshold (~4.3V at the connector).
+- **Electrical** (output channels): see doc/HARDWARE.md. The output goes through the input divider, giving ~1.2-1.5V at the connector with weak drive. The pin captures with the LVCMOS33 threshold (~4.3V at the connector), not with the adjustable one.
 - **Uses:**
   - Trigger out for a scope.
   - Multi-unit sync: unit A's trigger out goes to a channel of unit B, which hardware-triggers on it. The two captures are then aligned to ±1 sample, plus a fixed latency.
@@ -137,7 +138,7 @@ Fixed CSR map ([slogic_regs.h](../software/user/libslogic16u3/slogic_regs.h), ch
 | Bank           | Base   | Registers                                                                       |
 |----------------|--------|---------------------------------------------------------------------------------|
 | ctrl           | 0x0000 | reset, scratch, bus_errors.                                                     |
-| analyzer       | 0x0800 | magic ("SLOG"), version, config, base_rate, control, divider, limit (64), status (+ triggered), count (64), clk_count, trigger, trigger_level, trigger_edge, pretrigger, trigger_count (64), out_config, out_ctrl, out_sel, out_pulse/out_high/out_low (write-only), out_levels. |
+| analyzer       | 0x0800 | magic ("SLOG"), version, config, base_rate, control, divider, limit (64), status (+ triggered), count (64), clk_count, trigger, trigger_level, trigger_edge, pretrigger, trigger_count (64), out_config, out_ctrl, out_sel, out_pulse/out_high/out_low (write-only), out_levels, threshold (0.4). |
 | flash          | 0x1000 | control (enable/pads/high), divider, xfer (length/hold), ctrl (start/release), status. |
 | usb3_phy       | 0x1800 | status (LTSSM state, U0, ready).                                                |
 | identifier_mem | 0x2000 | SoC identifier (one character per word).                                        |
@@ -162,6 +163,8 @@ adapter 4, EP0 Wishbone FIFO 4, EP0 buffer (descriptors) 2, Flash buffer 1: 33/3
 | Same + `--outputs CH14,CH15` (place_option 3, route_option 2) | 14874 (99%) | 34/35 | 81.6MHz | 135.0MHz | 104.5MHz |
 | 0.3, USB3-PIPE master of 2026-12-09, Flash/EP0 buffers reworked (place_option 3, route_option 2) | 14389 (96%) | 33/35 | 72.9MHz | 137.4MHz | 118.0MHz |
 | Same + PHY RX FIFO of 32 entries (place_option 3, route_option 2) | 14124 (94%) | 33/35 | 76.3MHz | 145.1MHz | 114.7MHz |
+| 0.4 (inputs threshold: SSTL33_I inputs, sigma-delta output), place_option 2, route_option 2 | 14172 (94%) | 33/35 | 82.9MHz | 138.7MHz | 121.4MHz |
+| Same + `--outputs CH14,CH15` (place_option 3, route_option 2) | - | 33/35 | 87.1MHz | 147.5MHz | 121.6MHz |
 
 ¹ USB3 packets slots optimized out without the Analyzer.
 
@@ -170,6 +173,7 @@ each route algorithm in parallel (5 x 2) and keeps the one with the best margins
 
 - 0.3, Gowin 1.9.12, route_option 2 (default): **all 5 place algorithms meet the timings**, with the default and the `--outputs CH14,CH15` builds.
   - Worst over the 10 builds: sys ≥ 66MHz, tx ≥ 129MHz, sample ≥ 107MHz.
+- 0.4, USB3-PIPE master, route_option 2: 4 of the 5 place algorithms meet the timings (place_option 0: tx 120.8MHz).
 - route_option 1: 8/10 (one unrouted, one at sys 58MHz).
 - USB3-PIPE master of 2026-12-09 (14389 logic cells, 96%): route_option 2 meets the timings with 4 of the 5
   place algorithms (not place_option 0), route_option 1 no longer routes (unrouted nets).
