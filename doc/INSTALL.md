@@ -10,7 +10,7 @@ opening the case, and gets you back to the stock firmware whenever you want.
 
 - The SLogic16U3, a **USB3 port and a USB3 cable**: the gateware is SuperSpeed only. On a USB 2.0 port or
   cable it does not enumerate.
-- Linux x86_64 for the prebuilt tools (built on Ubuntu 24.04), with libusb-1.0 (`sudo apt install libusb-1.0-0`).
+- Linux x86_64 for the prebuilt tools (built on Ubuntu 22.04), with libusb-1.0 (`sudo apt install libusb-1.0-0`).
   Other distributions or macOS: build the tools from the sources (`make -C software/user`, needs
   libusb-1.0 headers).
 - A release archive `slogic16u3-<version>.tar.gz`: gateware images, tools, udev rules, this guide,
