@@ -102,6 +102,11 @@ static int cmd_info(void)
     print_rate("Base rate  : ", info.base_rate);
     printf(" (%u samples/cycle)\n", info.ratio);
     printf("FIFO       : %u x 64-bit words\n", info.fifo_words);
+    if (slogic_has_threshold(&info)) {
+        double volts;
+        if (slogic_threshold_get(dev, &volts) == SLOGIC_OK)
+            printf("Threshold  : %.2f V\n", volts);
+    }
     printf("USB3 PHY   : LTSSM 0x%02x%s%s\n", SLOGIC_USB3_PHY_LTSSM(phy),
            (phy & SLOGIC_USB3_PHY_U0) ? ", U0" : "", (phy & SLOGIC_USB3_PHY_READY) ? ", SerDes ready" : "");
     for (unsigned ch = 4; ch <= 16; ch *= 2) {
@@ -158,6 +163,108 @@ static int cmd_clock(void)
     }
     slogic_close(dev);
     return 0;
+}
+
+/* Channels seen high (bit n: CHn, majority of 4096 samples at 1MHz) with the current threshold. */
+static int threshold_levels(struct slogic_dev *dev, uint16_t *levels)
+{
+    struct slogic_config c = { .samplerate = 1000000, .channels = 16, .limit = 4096 };
+    static uint8_t packed[2*4096], u[2*4096];
+    unsigned ones[16] = { 0 };
+    const uint8_t *data;
+    size_t size, got = 0;
+    int r;
+
+    if ((r = slogic_capture_start(dev, &c)) == SLOGIC_OK)
+        while ((r = slogic_capture_read(dev, &data, &size, 2000)) == SLOGIC_OK) {
+            if (got + size > sizeof(packed))
+                size = sizeof(packed) - got;
+            memcpy(packed + got, data, size);
+            got += size;
+        }
+    slogic_capture_stop(dev, NULL);
+    if (r != SLOGIC_ERR_END || got != sizeof(packed))
+        return r ? r : SLOGIC_ERR;
+    slogic_unpack(16, packed, 0, 4096, u);
+    for (unsigned i = 0; i < 4096; i++)
+        for (unsigned ch = 0; ch < 16; ch++)
+            ones[ch] += ((u[2*i] | u[2*i + 1] << 8) >> ch) & 1;
+    *levels = 0;
+    for (unsigned ch = 0; ch < 16; ch++)
+        *levels |= (uint16_t)((ones[ch] >= 2048) << ch);
+    return SLOGIC_OK;
+}
+
+static int cmd_threshold(int argc, char **argv)
+{
+    struct slogic_dev *dev = open_dev();
+    struct slogic_info info;
+    double volts;
+    int r = SLOGIC_OK;
+
+    slogic_get_info(dev, &info);
+    if (!slogic_has_threshold(&info)) {
+        fprintf(stderr, "No adjustable threshold in this gateware (v%u.%u, 0.4 needed).\n",
+                info.version >> 16, info.version & 0xffff);
+        slogic_close(dev);
+        return 1;
+    }
+    if (argc >= 1 && !strcmp(argv[0], "scan")) {
+        /* Level of each input: highest threshold the channel is still seen high with (binary search,
+         * static levels), the threshold is restored at the end. */
+        double restore, lo[16], hi[16];
+        slogic_threshold_get(dev, &restore);
+        for (unsigned ch = 0; ch < 16; ch++) {
+            lo[ch] = SLOGIC_THRESHOLD_MIN;
+            hi[ch] = SLOGIC_THRESHOLD_MAX;
+        }
+        for (int round = 0; round < 11 && !r; round++) {
+            /* One capture per distinct threshold of the round. */
+            double mid[16];
+            for (unsigned ch = 0; ch < 16; ch++)
+                mid[ch] = (lo[ch] + hi[ch])/2;
+            for (unsigned ch = 0; ch < 16 && !r; ch++) {
+                uint16_t levels;
+                int      seen = 0;
+                for (unsigned k = 0; k < ch; k++)
+                    seen |= mid[k] == mid[ch];
+                if (seen)
+                    continue;
+                if ((r = slogic_threshold_set(dev, mid[ch])) || (r = threshold_levels(dev, &levels)))
+                    break;
+                for (unsigned k = ch; k < 16; k++) {
+                    if (mid[k] != mid[ch])
+                        continue;
+                    if ((levels >> k) & 1)
+                        lo[k] = mid[k];
+                    else
+                        hi[k] = mid[k];
+                }
+            }
+        }
+        slogic_threshold_set(dev, restore);
+        if (r) {
+            fprintf(stderr, "Threshold scan: %s\n", slogic_strerror(r));
+        } else {
+            for (unsigned ch = 0; ch < 16; ch++) {
+                if (hi[ch] <= SLOGIC_THRESHOLD_MIN + 0.01)
+                    printf("CH%-2u: low (< %.2f V)\n", ch, hi[ch]);
+                else if (lo[ch] >= SLOGIC_THRESHOLD_MAX - 0.01)
+                    printf("CH%-2u: > %.2f V\n", ch, lo[ch]);
+                else
+                    printf("CH%-2u: %.2f V\n", ch, (lo[ch] + hi[ch])/2);
+            }
+        }
+    } else if (argc >= 1) {
+        volts = atof(argv[0]);
+        if ((r = slogic_threshold_set(dev, volts)))
+            fprintf(stderr, "Threshold %s V: %s (%.1f to %.1f V)\n", argv[0], slogic_strerror(r),
+                    SLOGIC_THRESHOLD_MIN, SLOGIC_THRESHOLD_MAX);
+    }
+    if (!r && slogic_threshold_get(dev, &volts) == SLOGIC_OK)
+        printf("Threshold: %.2f V\n", volts);
+    slogic_close(dev);
+    return r ? 1 : 0;
 }
 
 /* Expected sample i (16-bit) of a test pattern capture. */
@@ -682,6 +789,8 @@ static void help(void)
            "  status               Capture status.\n"
            "  reg <addr> [val]     Read/write a 32-bit register.\n"
            "  clock                Sample clock frequency (vs host clock).\n"
+           "  threshold [V]        Inputs threshold at the connector (0 to 6 V, all the channels).\n"
+           "  threshold scan       Level of each input (static signals), measured with the threshold.\n"
            "  check [samples] [counter|generator|trigger|all]\n"
            "                       Self-test: test pattern captures, all modes/samplerates.\n"
            "  bench [ch] [MHz] [s] Throughput (continuous capture).\n"
@@ -719,6 +828,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[0], "status")) return cmd_status();
     if (!strcmp(argv[0], "reg"))    return cmd_reg(argc - 1, argv + 1);
     if (!strcmp(argv[0], "clock"))  return cmd_clock();
+    if (!strcmp(argv[0], "threshold")) return cmd_threshold(argc - 1, argv + 1);
     if (!strcmp(argv[0], "check")) {
         /* check [samples] [what]: the samples count is optional (check trigger). */
         int has_n = argc > 1 && isdigit((unsigned char)argv[1][0]);

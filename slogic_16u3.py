@@ -25,7 +25,7 @@ from migen.fhdl.specials import Tristate
 
 from litex.gen import *
 
-from litex.build.generic_platform import Pins, IOStandard
+from litex.build.generic_platform import Pins, IOStandard, Misc
 
 from litex.soc.integration.soc      import SoCRegion
 from litex.soc.integration.soc_core import SoCMini
@@ -36,6 +36,7 @@ from litex_boards.platforms import sipeed_slogic16u3
 from gateware.crg      import CRG
 from gateware.sampler  import GW5ASampler
 from gateware.analyzer import Analyzer
+from gateware.threshold import Threshold
 from gateware.flash    import Flash
 from gateware.usb3     import USB3Device, USB3_VID, USB3_PID, USB3_MAX_BURST
 
@@ -45,6 +46,12 @@ _mspi_io = [
     # Configuration SPI Flash (MSPI pins, functions mapped at runtime by the Flash core).
     ("mspi", 0, Pins("K13 K14 L14 L13 M14 M13"), IOStandard("LVCMOS33")),
 ]
+
+_threshold_io = [
+    # Inputs threshold: pulse density output, filtered on the board to the VREF of the inputs bank (M8).
+    ("threshold_pdm", 0, Pins("J12"), IOStandard("LVCMOS33"), Misc("PULL_MODE=NONE"), Misc("DRIVE=8")),
+]
+THRESHOLD_VREF = "M8"
 
 # Constants ----------------------------------------------------------------------------------------
 
@@ -180,19 +187,21 @@ class SLogicSoC(SLogicBaseSoC):
             self.add_jtagbone()
 
         # Sampler / SLogic (USB3 Device, Analyzer, Flash) ------------------------------------------
-        # Output channels (outputs): LVCMOS33 tristate IOs (IO types are fixed in the bitstream:
-        # LVCMOS15UD33 is input only), still captured (readback, LVCMOS33 threshold at the pins), see
-        # doc/HARDWARE.md (outputs through the input dividers: ~1.2-1.5V at the connector).
+        # Inputs: SSTL33_I buffers comparing the channels (through ~1/2 dividers) to the external VREF
+        # of the bank (M8: threshold output of J12 filtered on the board), see gateware/threshold.py.
+        # Output channels (outputs): LVCMOS33 tristate IOs (IO types are fixed in the bitstream, the
+        # SSTL33_I inputs have no output), still captured (readback, LVCMOS33 threshold at the pins),
+        # see doc/HARDWARE.md (outputs through the input dividers: ~1.2-1.5V at the connector).
         samples   = Signal(8*16)
         out_pads  = [] # (pad, i, readback) of the outputs (AUX IOs, then output channels).
         if with_analyzer:
-            if outputs:
-                pins = platform.constraint_manager.connector_manager.connector_table["LA"]
-                platform.add_extension([("la_ch", i, Pins(pins[i]),
-                    IOStandard("LVCMOS33" if i in outputs else "LVCMOS15UD33")) for i in range(16)])
-                ch_pads = [platform.request("la_ch", i) for i in range(16)]
-            else:
-                ch_pads = platform.request("la").ch
+            pins = platform.constraint_manager.connector_manager.connector_table["LA"]
+            platform.add_extension([("la_ch", i, Pins(pins[i]), *(
+                [IOStandard("LVCMOS33")] if i in outputs else
+                [IOStandard("SSTL33_I"), Misc("VREF=vref_threshold"), Misc("PULL_MODE=NONE")]))
+                for i in range(16)])
+            gowin_vref_driver(platform, "vref_threshold", THRESHOLD_VREF)
+            ch_pads = [platform.request("la_ch", i) for i in range(16)]
             ch_in = [ch_pads[i] for i in range(16)]
             for c in outputs:
                 ch_in[c] = Signal()
@@ -221,6 +230,15 @@ class SLogicSoC(SLogicBaseSoC):
             with_flash     = with_flash,
             naux            = 2 if (with_analyzer and with_aux) else 0,
             output_channels = outputs if with_analyzer else [])
+
+        # Inputs Threshold (pulse density output to the VREF of the inputs) -----------------------
+        if with_analyzer:
+            platform.add_extension(_threshold_io)
+            self.threshold = threshold = Threshold()
+            self.comb += [
+                threshold.value.eq(self.analyzer.threshold),
+                platform.request("threshold_pdm").eq(threshold.pdm),
+            ]
 
         # Outputs (tristate until enabled: out_oe) -------------------------------------------------
         for n, (pad, i, readback) in enumerate(out_pads):
@@ -263,7 +281,21 @@ class SLogicSoC(SLogicBaseSoC):
             phy.status.fields.ready.eq(phy.ready),
         ]
 
-# Gowin Workaround ---------------------------------------------------------------------------------
+# Gowin Workarounds --------------------------------------------------------------------------------
+
+def gowin_vref_driver(platform, name, pin):
+    """External VREF of a bank (USE_VREF_DRIVER, used by the IOs with a VREF=name constraint): Gowin wants
+    it before the IO_PORT constraints using it, the additional commands of the LiteX toolchain come
+    after: added at the top of the generated .cst."""
+    toolchain            = platform.toolchain
+    build_io_constraints = toolchain.build_io_constraints
+    def _build_io_constraints():
+        r        = build_io_constraints()
+        cst_file = f"{toolchain._build_name}.cst"
+        cst      = open(cst_file).read()
+        open(cst_file, "w").write(f"USE_VREF_DRIVER {name} {pin};\n" + cst)
+        return r
+    toolchain.build_io_constraints = _build_io_constraints
 
 def gowin_distributed_memories(platform, max_depth=64):
     """Memories mapped to distributed RAMs (syn_ramstyle attribute added to the generated Verilog

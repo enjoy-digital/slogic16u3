@@ -85,28 +85,32 @@ git diff HEAD > "$HERE/litex-slogic.patch"
 [ -f configure ] || ./autogen.sh
 [ -f Makefile ] || ./configure -q --prefix="$PREFIX" --disable-all-drivers --enable-litex-slogic \
     --enable-demo --enable-fx2lafw --disable-java --disable-python --disable-ruby
-make -s -j"$JOBS" && make -s install
+make -s -j"$JOBS"
+make -s install
 
 # libsigrokdecode (protocol decoders) --------------------------------------------------------------
 fetch libsigrokdecode $LIBSIGROKDECODE_REPO $LIBSIGROKDECODE_REV
 cd "$SRC/libsigrokdecode"
 [ -f configure ] || ./autogen.sh
 [ -f Makefile ] || ./configure -q --prefix="$PREFIX"
-make -s -j"$JOBS" && make -s install
+make -s -j"$JOBS"
+make -s install
 
 # sigrok-cli ---------------------------------------------------------------------------------------
 fetch sigrok-cli $SIGROK_CLI_REPO $SIGROK_CLI_REV
 cd "$SRC/sigrok-cli"
 [ -f configure ] || ./autogen.sh
 ./configure -q --prefix="$PREFIX" # Always: libsigrokdecode detected.
-make -s -j"$JOBS" && make -s install
+make -s -j"$JOBS"
+make -s install
 
 # PulseView (optional) -----------------------------------------------------------------------------
 if [ $PULSEVIEW = 1 ]; then
     fetch pulseview $PULSEVIEW_REPO $PULSEVIEW_REV
     mkdir -p "$SRC/pulseview/build" && cd "$SRC/pulseview/build"
     cmake -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_BUILD_TYPE=Release .. >/dev/null
-    make -s -j"$JOBS" && make -s install
+    make -s -j"$JOBS"
+    make -s install
 fi
 
 echo "Done: $PREFIX/bin/sigrok-cli -d litex-slogic[:conn=sim] ..."

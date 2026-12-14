@@ -46,11 +46,23 @@ No fabric clock input: accurate fabric clocks have to come from the GTR12 (TX fa
 | CH2     | N14  | CH6     | N12  | CH10    | N10  | CH14    | N8   |
 | CH3     | P14  | CH7     | P12  | CH11    | P10  | CH15    | P8   |
 
-- ~0.47 input dividers, LVCMOS15UD33 (~0.75V threshold at the pins: ~1.6V at the connector).
-- Stock firmware: adjustable threshold 0-6V through a 10-bit DAC (`dac = V/3.33/2*1024`): DAC pin/interface
-  not identified yet.
+- ~1/2 input dividers, no comparator or DAC on the board: the FPGA input buffers are the comparators.
+- **Threshold** (gateware 0.4, found by the `slogic16u3_la`/`slogic16u3_probe` designs of
+  [ciniml/fpga_samples](https://github.com/ciniml/fpga_samples)): the inputs are SSTL33_I buffers on the external VREF of
+  bank 1 (ball **M8**), which is ball **J12** through an RC filter. J12 is driven with a pulse density, the
+  threshold is VCCIO x density at the pins:
+  - ~6.66V x density at the connector (stock firmware: 10-bit, `dac = V/3.33/2*1024`, 0-6V; ciniml measured
+    6.7V x duty + 0.06V on CH0 with 3.35V and 4.9V references).
+  - One VREF per bank: one threshold for the 16 channels.
+  - Filter time constant ~0.3ms (measured: VREF settled ~1.5ms after a change from 3V to 0V).
+  - Ripple: under one step (6.5mV) with pulses up to 256ns, ~4 steps with 1us pulses (measured), ~50mV
+    expected with a 10-bit PWM at 61kHz: `gateware/threshold.py` uses a sigma-delta modulator with 64ns pulses.
+  - Floating inputs read 0 to 0.03V (`slogic16u3_util threshold scan`). An internal pull-up (PULL_MODE=UP) takes
+    a floating input above the highest threshold.
+  - Before 0.4: LVCMOS15UD33 inputs (~0.75V fixed threshold at the pins, ~1.6V at the connector).
+  - To do: scale and offset checked against a reference voltage per channel, inputs at 800MS/s with a signal.
 - The channels can be driven as outputs (~1.2V at the connector through the dividers, slogic16u3-trace).
-  - LVCMOS15UD33 is an input-only IO type (Gowin `iotable`: `input.csv` only), and IO types are fixed in the bitstream.
+  - IO types are fixed in the bitstream (LVCMOS15UD33, the input type before 0.4, is input-only: Gowin `iotable`).
   - Output channels are therefore a build option (`--outputs CHn,...`): LVCMOS33 tristate IOs.
   - Drive is weak and low swing through the dividers: OK for scope triggers, 1.2/1.8V CMOS and SLogic16U3 inputs, not for 3.3V CMOS loads (V_IH 2V).
   - While tristate, the pin still captures, with the LVCMOS33 threshold (~2V at the pin, ~4.3V at the connector).

@@ -59,6 +59,7 @@
 #define SLOGIC_ANALYZER_OUT_HIGH     (SLOGIC_ANALYZER_BASE + 0x58) /* Periodic high cycles (write-only). */
 #define SLOGIC_ANALYZER_OUT_LOW      (SLOGIC_ANALYZER_BASE + 0x5c) /* Periodic low cycles (write-only). */
 #define SLOGIC_ANALYZER_OUT_LEVELS   (SLOGIC_ANALYZER_BASE + 0x60)
+#define SLOGIC_ANALYZER_THRESHOLD    (SLOGIC_ANALYZER_BASE + 0x64) /* VREF output density (10-bit). */
 
 #define SLOGIC_MAGIC                 0x534c4f47 /* "SLOG". */
 
@@ -90,6 +91,9 @@
 #define SLOGIC_OUT_CONFIG_CHANNELS(c) ((c) & 0xffff)
 #define SLOGIC_OUT_CONFIG_NAUX(c)    (((c) >> 16) & 0xf)
 #define SLOGIC_OUT_MAX               8 /* gateware/output.py OUTPUT_MAX. */
+
+#define SLOGIC_THRESHOLD_BITS        10   /* gateware/threshold.py. */
+#define SLOGIC_THRESHOLD_FULL        6.66 /* V at the connector for a density of 1. */
 
 /* Flash */
 /*-------*/

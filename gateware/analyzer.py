@@ -34,11 +34,12 @@ from litex.soc.interconnect     import stream
 from gateware.capture   import Capture
 from gateware.generator import PatternGenerator
 from gateware.output    import Output
+from gateware.threshold import THRESHOLD_BITS, THRESHOLD_DEFAULT, threshold_value
 
 # Constants ----------------------------------------------------------------------------------------
 
 ANALYZER_MAGIC   = 0x534c4f47 # "SLOG".
-ANALYZER_VERSION = 0x00000003 # Major[31:16], Minor[15:0] (0.2: hardware trigger, 0.3: outputs).
+ANALYZER_VERSION = 0x00000004 # Major[31:16], Minor[15:0] (0.2: trigger, 0.3: outputs, 0.4: threshold).
 
 PRETRIGGER_MARGIN = 64 # FIFO words kept above the pre-trigger window while armed (CDC/status latency).
 
@@ -84,6 +85,7 @@ class Analyzer(LiteXModule):
         self.trigger_rising  = Signal(nchannels)
         self.trigger_falling = Signal(nchannels)
         self.pretrigger      = Signal(16) # Pre-trigger window (64-bit words).
+        self.threshold       = Signal(THRESHOLD_BITS, reset=threshold_value(THRESHOLD_DEFAULT)) # o (sys).
         controls = [
             (self.enable,          capture.enable),
             (self.mode,            capture.mode),
@@ -358,6 +360,12 @@ class Analyzer(LiteXModule):
         self._out_high   = CSR(24) # Periodic high time.
         self._out_low    = CSR(24) # Periodic low time.
         self._out_levels = CSRStatus(8, description="Pad levels (readback).")
+
+        # Threshold (appended: the registers above keep their addresses).
+        self._threshold = CSRStorage(fields=[
+            CSRField("value", size=THRESHOLD_BITS, offset=0, reset=threshold_value(THRESHOLD_DEFAULT),
+                description="Inputs threshold (density of the VREF output: ~6.66V*value/1024 at the connector)."),
+        ])
         self.comb += [
             self.enable.eq(self._control.fields.enable),
             self.mode.eq(self._control.fields.mode),
@@ -381,6 +389,7 @@ class Analyzer(LiteXModule):
             self.out_ctrl.eq(self._out_ctrl.storage),
             self.out_sel.eq(self._out_sel.storage),
             self._out_levels.status.eq(self.out_levels),
+            self.threshold.eq(self._threshold.fields.value),
         ]
         self.sync += [
             If(self._out_pulse.re, self.out_pulse.eq(self._out_pulse.r)),

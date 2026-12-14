@@ -145,7 +145,8 @@ algorithms meet the timings (doc/GATEWARE.md, Resources/Timings).
 ## Open Questions (Hardware)
 
 - SPI Flash MSPI pins functions (K13/K14/L14/L13/M14/M13): probed at runtime (`slogic16u3_util flash probe`).
-- Threshold voltage DAC (stock: 10-bit, `V/3.33/2*1024`, 0-6V): pin/interface to be identified.
+- Threshold (gateware 0.4: SSTL33_I inputs on the VREF of M8, pulse density on J12, doc/HARDWARE.md): scale and
+  offset to check against a reference voltage, inputs at 800MS/s to check with a signal.
 - Fabric reconfiguration from the gateware (reboot after update without replug): SAMB + ? (to investigate).
 - Sample clock source: GTR12 TX clock (125MHz oscillator, accurate) vs OSCA (internal, inaccurate).
 - IDES8 at 800Mb/s on the LVCMOS15UD33 inputs (stock: 800MS/s on 4 channels).
