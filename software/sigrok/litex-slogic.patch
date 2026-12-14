@@ -423,10 +423,10 @@ index 00000000..e7e87ca5
 +SR_REGISTER_DEV_DRIVER(litex_slogic_driver_info);
 diff --git a/src/hardware/litex-slogic/libslogic16u3/slogic.c b/src/hardware/litex-slogic/libslogic16u3/slogic.c
 new file mode 100644
-index 00000000..9a130d38
+index 00000000..bd72213d
 --- /dev/null
 +++ b/src/hardware/litex-slogic/libslogic16u3/slogic.c
-@@ -0,0 +1,766 @@
+@@ -0,0 +1,769 @@
 +/* SPDX-License-Identifier: BSD-2-Clause
 + *
 + * libslogic16u3: device, registers, configuration and capture.
@@ -606,6 +606,9 @@ index 00000000..9a130d38
 +        return;
 +    if (dev->capturing)
 +        slogic_capture_stop(dev, NULL);
++    /* Trigger disarmed: a host program that does not write the trigger registers would wait for it. */
++    if (slogic_has_trigger(&dev->info))
++        slogic_write32(dev, SLOGIC_ANALYZER_TRIGGER, 0);
 +    if (dev->t && dev->t->close)
 +        dev->t->close(dev->ctx);
 +    free(dev);
