@@ -177,6 +177,9 @@ void slogic_close(struct slogic_dev *dev)
         return;
     if (dev->capturing)
         slogic_capture_stop(dev, NULL);
+    /* Trigger disarmed: a host program that does not write the trigger registers would wait for it. */
+    if (slogic_has_trigger(&dev->info))
+        slogic_write32(dev, SLOGIC_ANALYZER_TRIGGER, 0);
     if (dev->t && dev->t->close)
         dev->t->close(dev->ctx);
     free(dev);
