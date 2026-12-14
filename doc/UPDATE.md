@@ -55,7 +55,7 @@ slogic16u3_util dfu restore slogic16u3-backup.bin      # The backup's applicatio
 
 ```sh
 ./scripts/build_best.py                           # Bitstream (timings met) in build/.
-./scripts/release.py 0.1.0                        # release/slogic16u3-0.1.0[.tar.gz]: gateware .bin/.fs,
+./scripts/release.py 0.2.0                        # release/slogic16u3-0.2.0[.tar.gz]: gateware .bin/.fs,
                                                   # Linux tools, udev rules, INSTALL.md, BUILDINFO, SHA256SUMS.
 ```
 

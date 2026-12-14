@@ -10,8 +10,8 @@
 (slogic16u3_util, slogic16u3_record), udev rules, install guide (doc/INSTALL.md), build information and checksums.
 
     ./scripts/build_best.py                                   # Bitstream in build/ (timings met).
-    ./scripts/release.py 0.1.0 [--build-dir build] [--allow-dirty]
-    # -> release/slogic16u3-0.1.0/ and release/slogic16u3-0.1.0.tar.gz
+    ./scripts/release.py 0.2.0 [--build-dir build] [--allow-dirty]
+    # -> release/slogic16u3-0.2.0/ and release/slogic16u3-0.2.0.tar.gz
 
 Refused: a build without its timings met, a bitstream that is not a GW5AT-15 image, uncommitted changes
 (unless --allow-dirty).
@@ -51,7 +51,7 @@ def image_check(data):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("version",                                                 help="Release version (ex: 0.1.0).")
+    parser.add_argument("version",                                                 help="Release version (ex: 0.2.0).")
     parser.add_argument("--build-dir",   default=os.path.join(ROOT, "build"),     help="Gateware build directory.")
     parser.add_argument("--output-dir",  default=os.path.join(ROOT, "release"),   help="Output directory.")
     parser.add_argument("--allow-dirty", action="store_true",                      help="Allow uncommitted changes.")
@@ -104,7 +104,9 @@ def main():
         os.path.expanduser("~/dev/litex")), r) for r in ["litex", "migen", "litex-boards", "liteiclink", "usb3_pipe"]]:
         if p and os.path.isdir(p) and git(p, "rev-parse", "HEAD"):
             top = git(p, "rev-parse", "--show-toplevel") or p
-            deps.append((os.path.basename(top.split("/.claude/")[0]), p))
+            n   = os.path.basename(top.split("/.claude/")[0])
+            if n not in [d[0] for d in deps]: # PYTHONPATH first, as the Python imports.
+                deps.append((n, p))
     gowin = open(os.path.join(gw, "impl", "pnr", "project.rpt.txt"), errors="ignore").read()
     gowin = next((l.split(":", 1)[1].strip() for l in gowin.splitlines() if "<Tool Version>" in l), "?")
     with open(os.path.join(out, "BUILDINFO.txt"), "w") as f:

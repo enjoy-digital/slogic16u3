@@ -25,8 +25,9 @@ sudo cp udev/70-slogic16u3.rules /etc/udev/rules.d/ && sudo udevadm control --re
 export PATH=$PWD/tools/linux-x86_64:$PATH
 ```
 
-The udev rules give your user access to the gateware (`1d50:605a`) and to the Sipeed DFU loader
-(`359f:30f1`). Replug the analyzer after installing them.
+The udev rules give your user access to the gateware (`1d50:605a`), to the Sipeed DFU loader (`359f:30f1`)
+and to the CPU latency request the tools hold while capturing (idle hosts pausing the USB endpoint). Replug
+the analyzer after installing them. Coming from release 0.1.0: remove `/etc/udev/rules.d/99-slogic16u3.rules`.
 
 ## 2. Enter the DFU Loader
 
@@ -76,9 +77,12 @@ slogic16u3_util check             # Self-test without probes: counter + pattern 
 ## 5. Use It
 
 - `slogic16u3_record`: captures to VCD/CSV/raw (`slogic16u3_record -r 100M -c 16 -n 1M -o capture.vcd`).
-- sigrok-cli/PulseView: the `litex-slogic` libsigrok driver (see [SOFTWARE.md](https://github.com/enjoy-digital/slogic_16u3/blob/main/doc/SOFTWARE.md), built from the
+- sigrok-cli/PulseView: the `litex-slogic` libsigrok driver (see [SOFTWARE.md](https://github.com/enjoy-digital/slogic16u3/blob/main/doc/SOFTWARE.md), built from the
   sources with `software/sigrok/build.sh --pulseview`).
-- ngscopeclient: `slogic16u3_scopehal_bridge` (see [SOFTWARE.md](https://github.com/enjoy-digital/slogic_16u3/blob/main/doc/SOFTWARE.md)).
+- ngscopeclient: `slogic16u3_scopehal_bridge` (see [SOFTWARE.md](https://github.com/enjoy-digital/slogic16u3/blob/main/doc/SOFTWARE.md)).
+- Inputs threshold (gateware 0.4): 1.65V at power-up (3.3V logic), 0 to 6V at the connector for all the
+  channels with `slogic16u3_util threshold 0.9` (1.8V logic), `slogic16u3_record -V 0.9 ...` or the sigrok
+  `voltage_threshold` option. `slogic16u3_util threshold scan` measures the static level of each input.
 - No probes at hand: the pattern generator (`slogic16u3_record -g ...`, sigrok `pattern=generator`) produces UART,
   SPI, PWM, a clock and a Gray counter inside the FPGA, which you can decode in PulseView.
 
@@ -122,4 +126,4 @@ Replug: the analyzer runs the Sipeed firmware again (USB `359f:3031`, Sipeed's s
 | 0x000000-0x7fffff | Application: this gateware or the stock firmware. | `dfu update`, `dfu restore`, `flash update`. |
 | 0x800000-0xffffff | Sipeed DFU loader (golden image). | Never: refused by the tools. |
 
-More details: [UPDATE.md](https://github.com/enjoy-digital/slogic_16u3/blob/main/doc/UPDATE.md) (update paths and recovery), [HARDWARE.md](https://github.com/enjoy-digital/slogic_16u3/blob/main/doc/HARDWARE.md).
+More details: [UPDATE.md](https://github.com/enjoy-digital/slogic16u3/blob/main/doc/UPDATE.md) (update paths and recovery), [HARDWARE.md](https://github.com/enjoy-digital/slogic16u3/blob/main/doc/HARDWARE.md).
