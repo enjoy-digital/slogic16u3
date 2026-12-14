@@ -1269,7 +1269,7 @@ index 00000000..d2f0cf1c
 +}
 diff --git a/src/hardware/litex-slogic/libslogic16u3/slogic.h b/src/hardware/litex-slogic/libslogic16u3/slogic.h
 new file mode 100644
-index 00000000..8358e474
+index 00000000..b42a0f93
 --- /dev/null
 +++ b/src/hardware/litex-slogic/libslogic16u3/slogic.h
 @@ -0,0 +1,266 @@
@@ -1306,7 +1306,7 @@ index 00000000..8358e474
 +extern "C" {
 +#endif
 +
-+#define SLOGIC_VERSION_STRING "0.1.0"
++#define SLOGIC_VERSION_STRING "0.2.0"
 +
 +/* Errors */
 +/*--------*/

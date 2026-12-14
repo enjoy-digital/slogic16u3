@@ -5,7 +5,7 @@
 #   make install    # PREFIX=/usr/local.
 
 PREFIX  ?= /usr/local
-VERSION := 0.1.0
+VERSION := 0.2.0
 
 LIBUSB_CFLAGS := $(shell pkg-config --cflags libusb-1.0)
 LIBUSB_LIBS   := $(shell pkg-config --libs libusb-1.0)

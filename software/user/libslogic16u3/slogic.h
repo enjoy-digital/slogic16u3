@@ -31,7 +31,7 @@
 extern "C" {
 #endif
 
-#define SLOGIC_VERSION_STRING "0.1.0"
+#define SLOGIC_VERSION_STRING "0.2.0"
 
 /* Errors */
 /*--------*/

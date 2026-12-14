@@ -102,7 +102,7 @@ software/user/build/slogic16u3_util dfu update build/gateware/sipeed_slogic16u3.
 software/user/build/slogic16u3_util flash update build/gateware/sipeed_slogic16u3.bin
 # Back to the stock firmware (MODE button):
 software/user/build/slogic16u3_util dfu restore slogic16u3-backup.bin
-./scripts/release.py 0.1.0                    # Release package (gateware, Linux tools, udev, INSTALL.md).
+./scripts/release.py 0.2.0                    # Release package (gateware, Linux tools, udev, INSTALL.md).
 ```
 
 User guide (release package, no JTAG, back to stock): [doc/INSTALL.md](doc/INSTALL.md). Update/recovery
